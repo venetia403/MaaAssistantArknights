@@ -106,8 +106,25 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
 
     // 刷常乐节点保存路上招募券
     // 只在非开局招募时保存招募券
+        // custom v2: Exp 模式下仅当编队完备（team_complete_condition 满足）或编队满员时才保存，且单局最多保存 7 次；
+        // FindPlaytime 保持上游行为不变
     if (theme == RoguelikeTheme::JieGarden && (mode == RoguelikeMode::FindPlaytime || mode == RoguelikeMode::Exp) && !m_initail_recruit) {
-        bool ret = ProcessTask(*this, { "JieGarden@Roguelike@ReserveRecruitmentVoucher" }).run();
+                bool allow_reserve = true;
+                if (mode == RoguelikeMode::Exp) {
+                                const auto& status = m_config->status();
+                                bool team_complete = true;
+                                for (const auto& condition : RoguelikeRecruit.get_team_complete_info(theme)) {
+                                                    if (int(calculate_condition_oper(condition, status.opers).size()) < condition.threshold) {
+                                                                            team_complete = false;
+                                                                            break;
+                                                    }
+                                }
+                                const bool formation_full = int(status.opers.size()) >= status.formation_upper_limit;
+                                allow_reserve = (team_complete || formation_full) && m_reserve_count < 7;
+                                Log.info(__FUNCTION__, "| Reserve gate: team_complete", team_complete, "formation_full", formation_full,
+                                                         "reserve_count", m_reserve_count, "allow", allow_reserve);
+                }
+        bool ret = allow_reserve && ProcessTask(*this, { "JieGarden@Roguelike@ReserveRecruitmentVoucher" }).run();
         if (ret) {
             // 判断当前界面是否存在尚未消失的确认招募按钮，等待其消失
             Matcher analyzer;
@@ -119,6 +136,7 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                     sleep(200);
                 }
                 else {
+                                        ++m_reserve_count;
                     return true;
                 }
             }
@@ -488,6 +506,7 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
 void asst::RoguelikeRecruitTaskPlugin::reset_in_run_variables()
 {
     m_recruit_count = 0;
+        m_reserve_count = 0;
     m_starts_complete = false;
     m_team_complete = false;
     m_config->reset_start_oper_index();
