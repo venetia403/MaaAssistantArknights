@@ -119,9 +119,10 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
     // custom v3: Exp 模式下执行希望纪律：
     //   - 通常招募只要还能保留就全部保留（撤销 v2 的 team_complete/编队满员门控与单局 7 次上限；
     //     保留上限由游戏侧判定，即 ReserveRecruitmentVoucher 的 HSV 判定在到达上限时使任务失败）
-    //   - 保留失败（到达上限等）时，为不在指点迷津之外消耗希望，放弃本次招募
-    //     （Core 没有获取单个候选干员希望消耗的手段，无法严格实现只招募希望 0 的候选；
-    //       希望不足的候选会变灰并被识别阶段排除，见 RoguelikeRecruitImageAnalyzer 的注释）
+    //   - 保留失败（到达上限等）时，落入下方上游默认的优先级招募（会消耗希望）；
+    //     Core 没有获取单个候选干员希望消耗的手段，无法严格实现 ｢只招募希望 0 的候选｣，
+    //     此处按用户决定（2026-11-29）在 ｢放弃本次招募｣ 与上游行为之间选择了上游行为；
+    //     希望不足的候选会变灰并被识别阶段排除，见 RoguelikeRecruitImageAnalyzer 的注释
     //   - 指点迷津（StageGuidance）内的招募不在此列，按通常流程在希望范围内招募
     //   FindPlaytime 保持上游行为不变
     if (theme == RoguelikeTheme::JieGarden && (mode == RoguelikeMode::FindPlaytime || mode == RoguelikeMode::Exp) &&
@@ -151,10 +152,8 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                 Log.warn(__FUNCTION__, "| Confirm button did not disappear in time, continue recruitment process.");
             }
             else if (mode == RoguelikeMode::Exp) {
-                // 保留不可（到达上限等）：放弃本次招募，守护希望纪律
-                LogInfo << __FUNCTION__ << "| Custom v3: reserve unavailable, give up this recruitment to save hope.";
-                ProcessTask(*this, { "JieGarden@RoguelikeRecruit-GiveUp" }).run();
-                return true;
+                // 保留不可（到达上限等）：按用户决定（2026-11-29）落入下方默认优先级招募流程
+                LogInfo << __FUNCTION__ << "| Custom v3: reserve unavailable, fall through to priority recruitment.";
             }
         }
     }
