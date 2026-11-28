@@ -33,6 +33,16 @@ bool asst::RoguelikeRecruitTaskPlugin::verify(AsstMsg msg, const json::value& de
     if (task_view.ends_with("Roguelike@EnterAfterRecruit")) {
         m_initail_recruit = false;
     }
+    // custom v3: track whether we are inside StageGuidance (指点迷津);
+    // recruits there are exempt from reserving
+    if (task_view.ends_with("Roguelike@StageGuidanceEnter")) {
+        m_in_guidance = true;
+    }
+    else if (
+        task_view.ends_with("Roguelike@StartExplore") || task_view.ends_with("Roguelike@NextLevel") ||
+        task_view.ends_with("Enter")) {
+        m_in_guidance = false;
+    }
     if (task_view.ends_with("Roguelike@ChooseOper")) {
         return true;
     }
@@ -106,42 +116,46 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
 
     // 刷常乐节点保存路上招募券
     // 只在非开局招募时保存招募券
-        // custom v2: Exp 模式下仅当编队完备（team_complete_condition 满足）或编队满员时才保存，且单局最多保存 7 次；
-        // FindPlaytime 保持上游行为不变
-    if (theme == RoguelikeTheme::JieGarden && (mode == RoguelikeMode::FindPlaytime || mode == RoguelikeMode::Exp) && !m_initail_recruit) {
-                bool allow_reserve = true;
-                if (mode == RoguelikeMode::Exp) {
-                                const auto& status = m_config->status();
-                                bool team_complete = true;
-                                for (const auto& condition : RoguelikeRecruit.get_team_complete_info(theme)) {
-                                                    if (int(calculate_condition_oper(condition, status.opers).size()) < condition.threshold) {
-                                                                            team_complete = false;
-                                                                            break;
-                                                    }
-                                }
-                                const bool formation_full = int(status.opers.size()) >= status.formation_upper_limit;
-                                allow_reserve = (team_complete || formation_full) && m_reserve_count < 7;
-                                Log.info(__FUNCTION__, "| Reserve gate: team_complete", team_complete, "formation_full", formation_full,
-                                                         "reserve_count", m_reserve_count, "allow", allow_reserve);
+    // custom v3: Exp 模式下执行希望纪律：
+    //   - 通常招募只要还能保留就全部保留（撤销 v2 的 team_complete/编队满员门控与单局 7 次上限；
+    //     保留上限由游戏侧判定，即 ReserveRecruitmentVoucher 的 HSV 判定在到达上限时使任务失败）
+    //   - 保留失败（到达上限等）时，为不在指点迷津之外消耗希望，放弃本次招募
+    //     （Core 没有获取单个候选干员希望消耗的手段，无法严格实现只招募希望 0 的候选；
+    //       希望不足的候选会变灰并被识别阶段排除，见 RoguelikeRecruitImageAnalyzer 的注释）
+    //   - 指点迷津（StageGuidance）内的招募不在此列，按通常流程在希望范围内招募
+    //   FindPlaytime 保持上游行为不变
+    if (theme == RoguelikeTheme::JieGarden && (mode == RoguelikeMode::FindPlaytime || mode == RoguelikeMode::Exp) &&
+        !m_initail_recruit) {
+        const bool guidance_exempt = mode == RoguelikeMode::Exp && m_in_guidance;
+        if (guidance_exempt) {
+            LogInfo << __FUNCTION__ << "| Custom v3: recruit inside StageGuidance, skip reserving.";
+        }
+        else {
+            bool ret = ProcessTask(*this, { "JieGarden@Roguelike@ReserveRecruitmentVoucher" }).run();
+            if (ret) {
+                // 判断当前界面是否存在尚未消失的确认招募按钮，等待其消失
+                Matcher analyzer;
+                analyzer.set_task_info("JieGarden@Roguelike@ChooseOperConfirm");
+                for (int i = 0; i < 5; ++i) {
+                    analyzer.set_image(ctrler()->get_image());
+                    if (analyzer.analyze().has_value()) {
+                        Log.info(__FUNCTION__, "| Waiting for confirm button to disappear...");
+                        sleep(200);
+                    }
+                    else {
+                        ++m_reserve_count;
+                        return true;
+                    }
                 }
-        bool ret = allow_reserve && ProcessTask(*this, { "JieGarden@Roguelike@ReserveRecruitmentVoucher" }).run();
-        if (ret) {
-            // 判断当前界面是否存在尚未消失的确认招募按钮，等待其消失
-            Matcher analyzer;
-            analyzer.set_task_info("JieGarden@Roguelike@ChooseOperConfirm");
-            for (int i = 0; i < 5; ++i) {
-                analyzer.set_image(ctrler()->get_image());
-                if (analyzer.analyze().has_value()) {
-                    Log.info(__FUNCTION__, "| Waiting for confirm button to disappear...");
-                    sleep(200);
-                }
-                else {
-                                        ++m_reserve_count;
-                    return true;
-                }
+                // 没有消失的话就继续招募流程
+                Log.warn(__FUNCTION__, "| Confirm button did not disappear in time, continue recruitment process.");
             }
-            // 没有消失的话就继续招募流程
-            Log.warn(__FUNCTION__, "| Confirm button did not disappear in time, continue recruitment process.");
+            else if (mode == RoguelikeMode::Exp) {
+                // 保留不可（到达上限等）：放弃本次招募，守护希望纪律
+                LogInfo << __FUNCTION__ << "| Custom v3: reserve unavailable, give up this recruitment to save hope.";
+                ProcessTask(*this, { "JieGarden@RoguelikeRecruit-GiveUp" }).run();
+                return true;
+            }
         }
     }
 
@@ -506,7 +520,8 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
 void asst::RoguelikeRecruitTaskPlugin::reset_in_run_variables()
 {
     m_recruit_count = 0;
-        m_reserve_count = 0;
+    m_reserve_count = 0;
+    m_in_guidance = false;
     m_starts_complete = false;
     m_team_complete = false;
     m_config->reset_start_oper_index();
