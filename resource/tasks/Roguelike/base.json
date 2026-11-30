@@ -341,6 +341,14 @@
         "roi": [135, 22, 1032, 668],
         "maskRange": [200, 255]
     },
+    "RoguelikeSkillSelectionListSwipeUp": {
+        "Doc": "编队界面干员列表上滑，用于技能选择覆盖全部干员",
+        "baseTask": "SlowlySwipeToTheUp",
+        "specificRect": [600, 470, 100, 100],
+        "rectMove": [600, 220, 100, 100],
+        "specialParams": [1000, 0, 3, 0],
+        "postDelay": 500
+    },
     "RoguelikeSupportSwipeLeft": {
         "baseTask": "SwipeToTheLeft",
         "postDelay": 1000
