@@ -7,37 +7,37 @@
 #include "Utils/Logger.hpp"
 #include "Utils/StringMisc.hpp"
 #include "Vision/Matcher.h"
-#include "Vision/MultiMatcher.h"
 #include "Vision/RegionOCRer.h"
+
+#include <array>
 
 bool asst::RoguelikeSkillSelectionImageAnalyzer::analyze()
 {
-    MultiMatcher flag_analyzer(m_image);
-    flag_analyzer.set_task_info("RoguelikeSkillSelectionFlag");
+    // The StartAction screen places the squad cards on a fixed grid: three
+    // columns of Lv-badge anchors (63x34 each), 13 positions in total. The
+    // old detection matched the badge template over the whole screen and
+    // treated a hit as a row, but on elite 2 cards the emblem beside the
+    // badge glows and the match score drops below the threshold, so those
+    // members were silently skipped. Enumerate the fixed slots and OCR the
+    // name on each card instead; the name strip is not affected by the
+    // glow. A slot whose name OCR returns nothing is an empty slot.
+    static const std::array<Rect, 13> SlotRects = {
+        Rect(450, 133, 63, 34), Rect(50, 199, 63, 34),  Rect(878, 199, 63, 34), Rect(450, 257, 63, 34),
+        Rect(50, 322, 63, 34),  Rect(878, 322, 63, 34), Rect(450, 380, 63, 34), Rect(50, 446, 63, 34),
+        Rect(878, 446, 63, 34), Rect(450, 504, 63, 34), Rect(50, 570, 63, 34),  Rect(878, 570, 63, 34),
+        Rect(450, 627, 63, 34),
+    };
 
-    if (!flag_analyzer.analyze()) {
-        return false;
-    }
-
-    const auto& flags = flag_analyzer.get_result();
-
-    if (flags.size() > 13) {
-        // https://github.com/MaaAssistantArknights/MaaAssistantArknights/issues/669
-        // 不知道为什么会匹配出来一堆结果，得分完全相同，坐标间隔还特别有规律。这种情况直接报错然后重试
-        Log.error("Too many flags");
-        return false;
-    }
-
-    int unknown_index = 0;
-    for (const auto& flag : flags) {
-        std::string name = name_analyze(flag.rect);
-        auto skills = skill_analyze(flag.rect);
+    for (const Rect& slot : SlotRects) {
+        std::string name = name_analyze(slot);
+        if (name.empty()) {
+            continue;
+        }
+        auto skills = skill_analyze(slot);
         if (skills.empty()) {
             continue;
         }
-        if (name.empty()) {
-            name = "Unknown" + std::to_string(unknown_index++);
-        }
+        LogDebug << __FUNCTION__ << "oper" << name << "at" << slot.x << slot.y;
         m_result.emplace(std::move(name), std::move(skills));
     }
 
