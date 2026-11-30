@@ -2,6 +2,7 @@
 
 #include "MaaUtils/NoWarningCV.hpp"
 
+#include "Config/Miscellaneous/BattleDataConfig.h"
 #include "Config/Roguelike/RoguelikeRecruitConfig.h"
 #include "Config/TaskData.h"
 #include "Utils/Logger.hpp"
@@ -31,6 +32,18 @@ bool asst::RoguelikeSkillSelectionImageAnalyzer::analyze()
     for (const Rect& slot : SlotRects) {
         std::string name = name_analyze(slot);
         if (name.empty()) {
+            continue;
+        }
+        // The name OCR crops its input to the bounding box of the bright
+        // pixels in the ROI, so on an empty slot (whose ROI is uniformly
+        // bright) it can hallucinate a short string out of the empty card
+        // frame. Such a string is not a squad member, and the recruit
+        // config would fabricate a default entry for it, silently counting
+        // it as processed. Only accept names that resolve to a real
+        // operator; anything else (hallucinations, and misreads of a
+        // member's name alike) is logged as an unknown oper instead.
+        if (BattleData.get_first_role(name) == battle::Role::Unknown) {
+            LogWarn << __FUNCTION__ << "Unknown oper" << name << "at" << slot.x << slot.y;
             continue;
         }
         auto skills = skill_analyze(slot);
