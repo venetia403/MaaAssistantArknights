@@ -290,6 +290,10 @@ void asst::RoguelikeBattleTaskPlugin::set_position_full(battle::LocationType loc
 
 void asst::RoguelikeBattleTaskPlugin::set_position_full(const Point& loc, bool full)
 {
+    if (!full) {
+        // custom v3: a tile became available again, opers marked full individually may fit now
+        m_full_opers.clear();
+    }
     if (auto tile_iter = m_normal_tile_info.find(loc); tile_iter != m_normal_tile_info.end()) {
         set_position_full(tile_iter->second.buildable, full);
     }
@@ -323,6 +327,13 @@ bool asst::RoguelikeBattleTaskPlugin::get_position_full(battle::LocationType loc
 bool asst::RoguelikeBattleTaskPlugin::get_position_full(const battle::DeploymentOper& oper) const
 {
     return get_position_full(BattleData.get_location_type(oper.role, oper.name));
+}
+
+bool asst::RoguelikeBattleTaskPlugin::is_token_oper(const battle::DeploymentOper& oper) const
+{
+    // 召唤物在 battle_data 中的 id 以 token_ 开头（profession TOKEN 会被解析为 Role::Drone）
+    const auto id_opt = BattleData.get_first_id(oper.role, oper.name);
+    return id_opt && id_opt->starts_with("token_");
 }
 
 bool asst::RoguelikeBattleTaskPlugin::do_best_deploy()
@@ -559,8 +570,11 @@ bool asst::RoguelikeBattleTaskPlugin::do_once(const cv::Mat& image, const cv::Ma
         // 计算最优部署位置及方向
         auto best_loc_opt = calc_best_loc(best_oper);
         if (!best_loc_opt) {
-            Log.info("Tiles full while calc best plan.");
-            set_position_full(best_oper, true);
+            // custom v3: do not latch the whole location type; exclude only this oper, otherwise
+            // a single token that ran out of tiles locks out every oper of the same location type
+            m_full_opers.emplace(best_oper.role, best_oper.name);
+            LogInfo << "Tiles full while calc best plan. Mark only " << best_oper.name
+                    << " as full, not the whole location type";
             return true;
         }
         const auto& [placed_loc, direction] = *best_loc_opt;
@@ -761,6 +775,7 @@ std::optional<asst::battle::DeploymentOper> asst::RoguelikeBattleTaskPlugin::cal
     std::ranges::sort(cur_available, [](const auto& lhs, const auto& rhs) { return lhs.cost > rhs.cost; });
 
     DeploymentOper best_oper;
+    std::string skipped_token_name;
 
     for (auto role : m_role_order) {
         battle::OperPosition position = get_role_position(role);
@@ -781,14 +796,26 @@ std::optional<asst::battle::DeploymentOper> asst::RoguelikeBattleTaskPlugin::cal
         }
 
         for (const battle::DeploymentOper& oper : cur_available) {
-            if (oper.role == role && !DiceSet.contains(oper.name) && !get_position_full(oper)) {
-                best_oper = oper;
-                break;
+            if (oper.role != role || DiceSet.contains(oper.name) || get_position_full(oper) ||
+                m_full_opers.contains({ oper.role, oper.name })) {
+                continue;
             }
+            if (is_token_oper(oper)) {
+                // custom v3: tokens are deployed by the deploy plan, not by this generic path
+                if (skipped_token_name.empty()) {
+                    skipped_token_name = oper.name;
+                }
+                continue;
+            }
+            best_oper = oper;
+            break;
         }
         if (!best_oper.name.empty()) {
             break;
         }
+    }
+    if (!skipped_token_name.empty()) {
+        LogInfo << "Token " << skipped_token_name << " is skipped by the generic deploy path";
     }
     if (best_oper.name.empty()) {
         Log.info("No best oper");
@@ -828,6 +855,7 @@ void asst::RoguelikeBattleTaskPlugin::clear()
     m_first_deploy = true;
     m_melee_full = false;
     m_ranged_full = false;
+    m_full_opers.clear();
     m_homes_status.clear();
     m_blocking_for_home_index.clear();
     m_medic_for_home_index.clear();

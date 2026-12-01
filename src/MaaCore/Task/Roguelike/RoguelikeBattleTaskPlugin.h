@@ -101,6 +101,7 @@ protected:
     void set_position_full(const battle::DeploymentOper& oper, bool full);
     void set_position_full(battle::LocationType loc_type, bool full);
     void set_position_full(const Point& loc, bool full);
+    bool is_token_oper(const battle::DeploymentOper& oper) const;
     battle::OperPosition get_role_position(const battle::Role& role) const;
 
     /* from config */
@@ -131,6 +132,8 @@ protected:
     bool m_first_deploy = true;
     bool m_melee_full = false;
     bool m_ranged_full = false;
+    // custom v3: opers individually marked as having no deployable tile (instead of latching the whole location type)
+    std::unordered_set<battle::OperNameTag> m_full_opers;
 
     struct HomeInfo
     {
