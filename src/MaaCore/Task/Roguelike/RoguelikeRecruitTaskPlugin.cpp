@@ -33,6 +33,18 @@ bool asst::RoguelikeRecruitTaskPlugin::verify(AsstMsg msg, const json::value& de
     if (task_view.ends_with("Roguelike@EnterAfterRecruit")) {
         m_initail_recruit = false;
     }
+    // custom v3: fallback for the opening flow that leaves via RecruitWithoutButton -> NextLevel
+    // without EnterAfterRecruit ever matching. In that flow the gate above stays true for the
+    // whole run and reserving is silently disabled (observed in runs 6-11 on 2026-12-01).
+    // NextLevel completion marks the end of the opening phase in both flows, so clear the
+    // gate there too. JieGarden only: the reserve branch is JieGarden-only and other themes
+    // keep their upstream gate semantics.
+    if (m_initail_recruit && m_config->get_theme() == RoguelikeTheme::JieGarden &&
+        task_view.ends_with("Roguelike@NextLevel")) {
+        m_initail_recruit = false;
+        LogInfo << __FUNCTION__
+                << "| Custom v3: initial recruit gate cleared by NextLevel fallback (EnterAfterRecruit not seen).";
+    }
     // custom v3: track whether we are inside StageGuidance (指点迷津);
     // recruits there are exempt from reserving
     if (task_view.ends_with("Roguelike@StageGuidanceEnter")) {
