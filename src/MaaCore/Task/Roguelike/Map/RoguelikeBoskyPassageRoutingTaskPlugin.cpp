@@ -1,5 +1,7 @@
 #include "RoguelikeBoskyPassageRoutingTaskPlugin.h"
 
+#include <algorithm>
+
 #include "Common/AsstTypes.h"
 #include "Config/TaskData.h"
 #include "Controller/Controller.h"
@@ -36,11 +38,48 @@ bool asst::RoguelikeBoskyPassageRoutingTaskPlugin::load_params([[maybe_unused]] 
 void asst::RoguelikeBoskyPassageRoutingTaskPlugin::reset_in_run_variables()
 {
     RoguelikeBoskyPassageMap::get_instance().reset();
+
+    // custom v3: restart the BoskyPassage entry count for the new run
+    m_bosky_entry_count = 0;
+    m_in_bosky_passage = false;
 }
 
 bool asst::RoguelikeBoskyPassageRoutingTaskPlugin::verify(const AsstMsg msg, const json::value& details) const
 {
-    if (msg != AsstMsg::SubTaskStart || details.get("subtask", std::string()) != "ProcessTask") {
+    if (details.get("subtask", std::string()) != "ProcessTask") {
+        return false;
+    }
+
+    // custom v3: count BoskyPassage entries within the run. The inside flag makes the count
+    // advance only on the transition into a visit, so a duplicated completion event for the
+    // same entry cannot inflate it. The flag is cleared when the visit is left (the routing
+    // decision in bosky_decide_and_click, or the outer-map tasks below).
+    if (msg == AsstMsg::SubTaskCompleted && m_config->get_theme() == RoguelikeTheme::JieGarden) {
+        const std::string roguelike_name = m_config->get_theme() + "@";
+        const std::string& task = details.get("details", "task", "");
+        std::string_view task_view = task;
+        if (task_view.starts_with(roguelike_name)) {
+            task_view.remove_prefix(roguelike_name.length());
+        }
+        if (task_view.ends_with("Roguelike@StageBoskyPassageEnter")) {
+            if (!m_in_bosky_passage) {
+                m_in_bosky_passage = true;
+                ++m_bosky_entry_count;
+                LogInfo << __FUNCTION__ << "| Custom v3: BoskyPassage entry #" << m_bosky_entry_count
+                        << " in this run; Disaster node is "
+                        << (m_bosky_entry_count >= DisasterMinEntryCount ? "enabled" : "excluded")
+                        << " for this visit.";
+            }
+        }
+        else if (
+            task_view.ends_with("Roguelike@NextLevel") || task_view.ends_with("Roguelike@StageGuidanceEnter") ||
+            task_view.ends_with("Roguelike@StartExplore")) {
+            m_in_bosky_passage = false;
+        }
+        return false;
+    }
+
+    if (msg != AsstMsg::SubTaskStart) {
         return false;
     }
 
@@ -68,7 +107,19 @@ bool asst::RoguelikeBoskyPassageRoutingTaskPlugin::_run()
     switch (m_bosky_routing_strategy) {
     case RoutingStrategy::BoskyPassage_JieGarden: {
         bosky_update_map();
-        const std::vector<RoguelikeNodeType> priority_order = get_bosky_passage_priority("Default");
+        std::vector<RoguelikeNodeType> priority_order = get_bosky_passage_priority("Default");
+        // custom v3: keep the Disaster node out of the candidates until the third BoskyPassage
+        // entry of the run (stall audit 2026-12-03, user decision 2026-12-03). Failing to count
+        // an entry only ever keeps the node excluded, never enables it early.
+        if (m_bosky_entry_count < DisasterMinEntryCount) {
+            if (!RoguelikeBoskyPassageMap::get_instance()
+                     .get_open_unvisited_nodes(RoguelikeNodeType::Disaster)
+                     .empty()) {
+                LogInfo << __FUNCTION__ << "| Custom v3: Disaster node is present but excluded (BoskyPassage entry "
+                        << m_bosky_entry_count << " of " << DisasterMinEntryCount << " required).";
+            }
+            std::erase(priority_order, RoguelikeNodeType::Disaster);
+        }
         bosky_decide_and_click(priority_order);
         break;
     }
@@ -207,6 +258,8 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::bosky_decide_and_click(
 
     if (!found) {
         Log.info(__FUNCTION__, "| no open unvisited nodes available");
+        // custom v3: this decision leaves the BoskyPassage, so the current visit is over
+        m_in_bosky_passage = false;
         Task.set_task_base("RoguelikeRoutingAction", "JieGarden@RoguelikeRoutingAction-LeaveBoskyPassage");
         return;
     }

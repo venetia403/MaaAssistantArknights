@@ -35,6 +35,14 @@ private:
     RoutingStrategy m_bosky_routing_strategy = RoutingStrategy::None;
     RoguelikeBoskyPassageMap::BoskyPassageMapConfig m_bosky_config;
 
+    // custom v3: BoskyPassage entry count within the current run. The Disaster node stays
+    // excluded from the routing candidates until the third entry, because operators recruited
+    // at the start of the run are not candle guests yet and cannot join battles inside the
+    // BoskyPassage (stall audit 2026-12-03, user decision 2026-12-03).
+    static constexpr int DisasterMinEntryCount = 3;
+    mutable int m_bosky_entry_count = 0;
+    mutable bool m_in_bosky_passage = false;
+
     // 界园树洞地图使用单例模式，通过 RoguelikeBoskyPassageMap::get_instance() 访问
 };
 }
