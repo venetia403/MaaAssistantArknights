@@ -60,6 +60,22 @@ bool asst::RoguelikeBattleTaskPlugin::_run()
     LogTraceFunction;
 
     if (!calc_stage_info()) {
+        // custom v3: if the stage name could not be resolved before the battle start timeout
+        // (e.g. the name banner was already gone when the plugin entered), do not fail the whole
+        // run: abandon only this battle and let the chain continue through the defeat flow.
+        // calc_stage_info is called exactly once per battle entry, so this fires at most once
+        // per battle.
+        if (m_stage_info_calc_failed && !need_exit()) {
+            LogInfo << "Custom v3: stage info calc failed; abandoning this battle and continuing the run.";
+            if (abandon()) {
+                // mirror the normal path: notify the battle end either way
+                auto info = basic_info_with_what("RoguelikeCombatEnd");
+                callback(AsstMsg::SubTaskExtraInfo, info);
+                return true;
+            }
+            LogError << "Custom v3: abandon after the stage info calc failure did not complete; "
+                        "keeping the original failure";
+        }
         return false;
     }
 
@@ -169,6 +185,9 @@ bool asst::RoguelikeBattleTaskPlugin::calc_stage_info()
     }
 
     if (!calced) {
+        // custom v3: remember that the failure was the stage name resolution timeout, so _run()
+        // can fall back to abandoning this battle instead of failing the whole run
+        m_stage_info_calc_failed = true;
         callback(AsstMsg::SubTaskExtraInfo, basic_info_with_what("StageInfoError"));
         return false;
     }
@@ -856,6 +875,7 @@ void asst::RoguelikeBattleTaskPlugin::clear()
     m_melee_full = false;
     m_ranged_full = false;
     m_full_opers.clear();
+    m_stage_info_calc_failed = false;
     m_homes_status.clear();
     m_blocking_for_home_index.clear();
     m_medic_for_home_index.clear();

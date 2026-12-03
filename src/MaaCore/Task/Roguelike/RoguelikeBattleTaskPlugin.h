@@ -134,6 +134,8 @@ protected:
     bool m_ranged_full = false;
     // custom v3: opers individually marked as having no deployable tile (instead of latching the whole location type)
     std::unordered_set<battle::OperNameTag> m_full_opers;
+    // custom v3: set when calc_stage_info fails by stage name resolution timeout (StageInfoError)
+    bool m_stage_info_calc_failed = false;
 
     struct HomeInfo
     {
