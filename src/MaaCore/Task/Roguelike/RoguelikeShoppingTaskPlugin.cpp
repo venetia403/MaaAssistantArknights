@@ -1,6 +1,8 @@
 #include "RoguelikeShoppingTaskPlugin.h"
 
+#include <algorithm>
 #include <array>
+#include <unordered_set>
 
 #include "Config/Miscellaneous/BattleDataConfig.h"
 #include "Config/Roguelike/RoguelikeShoppingConfig.h"
@@ -21,6 +23,13 @@ bool asst::RoguelikeShoppingTaskPlugin::verify(AsstMsg msg, const json::value& d
     }
 
     const std::string task = details.get("details", "task", "");
+    // custom v3: in JieGarden the StageYiTraderShop task is a JustReturn marker;
+    // the Yi trader purchase (blacklist + durability floor) is made by this plugin in _run()
+    if (msg == AsstMsg::SubTaskCompleted && m_config->get_theme() == RoguelikeTheme::JieGarden &&
+        task.ends_with("Roguelike@StageYiTraderShop")) {
+        m_yi_trader = true;
+        return true;
+    }
     const bool strategy_shopping = RoguelikeShopping.strategy_shopping_enabled(m_config->get_theme());
     if (strategy_shopping && m_pending_purchase && m_blackflow_session) {
         if (msg == AsstMsg::SubTaskCompleted && task.ends_with("Roguelike@TraderRandomShoppingConfirm")) {
@@ -53,11 +62,19 @@ void asst::RoguelikeShoppingTaskPlugin::reset_in_run_variables()
 {
     m_pending = PendingWork::None;
     m_pending_purchase.reset();
+    m_yi_trader = false;
 }
 
 bool asst::RoguelikeShoppingTaskPlugin::_run()
 {
     LogTraceFunction;
+
+    // custom v3: a StageYiTraderShop marker is not a normal trader visit;
+    // run the Yi trader purchase flow instead of the ingot-based one
+    if (m_yi_trader) {
+        m_yi_trader = false;
+        return yi_buy();
+    }
 
     const bool strategy_shopping = RoguelikeShopping.strategy_shopping_enabled(m_config->get_theme());
     if (strategy_shopping) {
@@ -316,4 +333,434 @@ std::optional<int> asst::RoguelikeShoppingTaskPlugin::read_wallet(const cv::Mat&
         return std::nullopt;
     }
     return wallet;
+}
+
+// ---- custom v3: Yi trader (易与) purchases inside JieGarden's BoskyPassage ----
+// Prices are paid in durability, so every purchase is re-checked against the
+// live durability counter and the configured floor, and the confirmation
+// dialog is re-read before the buy button is pressed.
+
+std::vector<asst::RoguelikeShoppingTaskPlugin::YiCard> asst::RoguelikeShoppingTaskPlugin::yi_analyze_cards()
+{
+    // the Yi shop shows a fixed grid of six cards (four over two) at 1280x720;
+    // slot rects were measured on the 2026-12-03 observation screenshots
+    static constexpr std::array<int, 4> ColX = { 410, 618, 827, 1035 };
+    static constexpr std::array<int, 2> RowY = { 173, 413 };
+    static constexpr int CardW = 176;
+    static constexpr int CardH = 224;
+
+    std::vector<YiCard> cards;
+    const std::string analyze_task_name = m_config->get_theme() + "@Roguelike@StageYiTraderAnalyze";
+    if (Task.get(analyze_task_name) == nullptr) {
+        LogError << __FUNCTION__ << "| Custom v3: analyze task not found: " << analyze_task_name
+                 << "; the deployed theme is too old for Yi trader purchases.";
+        return cards;
+    }
+
+    OCRer analyzer(ctrler()->get_image());
+    analyzer.set_task_info(analyze_task_name);
+    const auto results_opt = analyzer.analyze();
+    if (!results_opt) {
+        LogWarn << __FUNCTION__ << "| Custom v3: Yi shop OCR failed.";
+        return cards;
+    }
+
+    struct SlotState
+    {
+        std::string name;
+        std::optional<int> price;
+        bool sold_out = false;
+        bool seen = false;
+    };
+    std::array<SlotState, 6> slots;
+
+    auto parse_bare_number = [](const std::string& text) -> std::optional<int> {
+        int value = 0;
+        bool any = false;
+        for (const char c : text) {
+            if (c >= '0' && c <= '9') {
+                value = value * 10 + (c - '0');
+                any = true;
+            }
+            else if (c != ' ' && c != '\t') {
+                return std::nullopt;
+            }
+        }
+        return any ? std::optional<int>(value) : std::nullopt;
+    };
+
+    for (const auto& result : *results_opt) {
+        const int cx = result.rect.x + result.rect.width / 2;
+        const int cy = result.rect.y + result.rect.height / 2;
+        int col = -1;
+        int row = -1;
+        for (int i = 0; i < 4; ++i) {
+            if (cx >= ColX[i] && cx < ColX[i] + CardW) {
+                col = i;
+                break;
+            }
+        }
+        for (int j = 0; j < 2; ++j) {
+            if (cy >= RowY[j] && cy < RowY[j] + CardH) {
+                row = j;
+                break;
+            }
+        }
+        if (col < 0 || row < 0 || (row == 1 && col >= 2)) {
+            continue; // outside the grid, or one of the two empty bottom-right cells
+        }
+        SlotState& slot = slots[row * 4 + col];
+        slot.seen = true;
+        const int local_y = cy - RowY[row];
+        if (result.text.find("完売") != std::string::npos) {
+            slot.sold_out = true;
+        }
+        else if (local_y < 50) {
+            // name banner: keep the longest candidate, short OCR fragments lose
+            if (result.text.size() > slot.name.size()) {
+                slot.name = result.text;
+            }
+        }
+        else if (local_y >= 150) {
+            if (const auto number = parse_bare_number(result.text)) {
+                slot.price = number;
+            }
+        }
+    }
+
+    for (int i = 0; i < 6; ++i) {
+        const SlotState& slot = slots[i];
+        if (!slot.seen) {
+            continue;
+        }
+        YiCard card;
+        card.slot = i;
+        card.name = slot.name;
+        card.price = slot.price;
+        card.sold_out = slot.sold_out;
+        card.click_rect = Rect(ColX[i % 4] + 78, RowY[i / 4] + 102, 20, 20);
+        cards.emplace_back(std::move(card));
+    }
+    return cards;
+}
+
+std::optional<int> asst::RoguelikeShoppingTaskPlugin::yi_read_durability()
+{
+    const std::string task_name = m_config->get_theme() + "@Roguelike@StageYiTraderDurability";
+    if (Task.get(task_name) == nullptr) {
+        LogError << __FUNCTION__ << "| Custom v3: durability task not found: " << task_name
+                 << "; the deployed theme is too old for Yi trader purchases.";
+        return std::nullopt;
+    }
+
+    RegionOCRer ocr(ctrler()->get_image());
+    ocr.set_task_info(task_name);
+    ocr.set_use_raw(false);
+    ocr.set_replace(Task.get<OcrTaskInfo>("NumberOcrReplace")->replace_map);
+    if (!ocr.analyze()) {
+        return std::nullopt;
+    }
+    // the header shows "<current>/<max>"; only the current value matters
+    const std::string& text = ocr.get_result().text;
+    int value = 0;
+    bool any = false;
+    for (const char c : text) {
+        if (c >= '0' && c <= '9') {
+            value = value * 10 + (c - '0');
+            any = true;
+        }
+        else if (any) {
+            break;
+        }
+    }
+    if (!any) {
+        LogWarn << __FUNCTION__ << "| Custom v3: Yi durability not readable from: " << text;
+        return std::nullopt;
+    }
+    return value;
+}
+
+bool asst::RoguelikeShoppingTaskPlugin::yi_read_dialog(
+    std::string& name,
+    int& price,
+    asst::Rect& buy_rect,
+    asst::Rect& back_rect)
+{
+    name.clear();
+    price = -1;
+    buy_rect = Rect();
+    back_rect = Rect();
+
+    const std::string task_name = m_config->get_theme() + "@Roguelike@StageYiTraderDialogAnalyze";
+    if (Task.get(task_name) == nullptr) {
+        LogError << __FUNCTION__ << "| Custom v3: dialog task not found: " << task_name
+                 << "; the deployed theme is too old for Yi trader purchases.";
+        return false;
+    }
+
+    OCRer analyzer(ctrler()->get_image());
+    analyzer.set_task_info(task_name);
+    const auto results_opt = analyzer.analyze();
+    if (!results_opt) {
+        return false;
+    }
+
+    // joins the texts of one horizontal band in reading order; the dialog lines
+    // are large, but OCR may still split a line into several results
+    auto join_band = [&results_opt](int y_min, int y_max) {
+        std::vector<const TextRect*> band;
+        for (const auto& result : *results_opt) {
+            const int cy = result.rect.y + result.rect.height / 2;
+            if (cy >= y_min && cy < y_max) {
+                band.emplace_back(&result);
+            }
+        }
+        std::ranges::sort(band, [](const TextRect* lhs, const TextRect* rhs) { return lhs->rect.x < rhs->rect.x; });
+        std::string joined;
+        for (const TextRect* item : band) {
+            joined += item->text;
+        }
+        return joined;
+    };
+
+    const std::string confirm = join_band(415, 465);
+    if (confirm.find("購入しますか") == std::string::npos) {
+        return false; // no purchase confirmation dialog on screen
+    }
+
+    // price: the digits right before 耐久値 in "<price>耐久値を消費して、..."
+    if (const size_t pos = confirm.find("耐久値"); pos != std::string::npos) {
+        size_t begin = pos;
+        while (begin > 0) {
+            const char c = confirm[begin - 1];
+            if ((c < '0' || c > '9') && c != ' ') {
+                break;
+            }
+            --begin;
+        }
+        int value = 0;
+        bool any = false;
+        for (size_t i = begin; i < pos; ++i) {
+            const char c = confirm[i];
+            if (c >= '0' && c <= '9') {
+                value = value * 10 + (c - '0');
+                any = true;
+            }
+        }
+        if (any) {
+            price = value;
+        }
+    }
+
+    // item name: between 消費して and を購入しますか on the confirmation line
+    if (const size_t used = confirm.find("消費して"); used != std::string::npos) {
+        size_t begin = used + std::string("消費して").size();
+        if (const size_t end = confirm.find("を購入しますか", begin); end != std::string::npos) {
+            std::string parsed = confirm.substr(begin, end - begin);
+            // strip the leading separator (、 or ,) and spaces
+            size_t skip = 0;
+            while (skip < parsed.size() && (parsed[skip] == ' ' || parsed[skip] == ',')) {
+                ++skip;
+            }
+            if (parsed.size() - skip >= 3 && parsed.compare(skip, 3, "、") == 0) {
+                skip += 3;
+            }
+            name = parsed.substr(skip);
+        }
+    }
+    if (name.empty()) {
+        // the dialog title shows the item name on its own line
+        name = join_band(150, 205);
+    }
+
+    for (const auto& result : *results_opt) {
+        const int cx = result.rect.x + result.rect.width / 2;
+        const int cy = result.rect.y + result.rect.height / 2;
+        if (cy < 455 || cy >= 520) {
+            continue;
+        }
+        if (cx > 820 && result.text.find("購入") != std::string::npos) {
+            buy_rect = result.rect;
+            if (price < 0) {
+                // the label may carry the "-<price>" pill in the same result
+                int value = 0;
+                bool any = false;
+                for (const char c : result.text) {
+                    if (c >= '0' && c <= '9') {
+                        value = value * 10 + (c - '0');
+                        any = true;
+                    }
+                }
+                if (any) {
+                    price = value;
+                }
+            }
+        }
+        else if (cx < 820 && result.text.find("戻る") != std::string::npos) {
+            back_rect = result.rect;
+        }
+        else if (price < 0 && cx > 820) {
+            // a standalone "-<price>" pill result
+            int value = 0;
+            bool any = false;
+            bool only_digits = true;
+            for (const char c : result.text) {
+                if (c >= '0' && c <= '9') {
+                    value = value * 10 + (c - '0');
+                    any = true;
+                }
+                else if (c != '-' && c != ' ') {
+                    only_digits = false;
+                }
+            }
+            if (any && only_digits) {
+                price = value;
+            }
+        }
+    }
+    // the dialog layout is fixed; fall back to the button centers when OCR
+    // did not isolate the labels
+    if (buy_rect.empty()) {
+        buy_rect = Rect(965, 472, 20, 20);
+    }
+    if (back_rect.empty()) {
+        back_rect = Rect(610, 472, 20, 20);
+    }
+    return true;
+}
+
+bool asst::RoguelikeShoppingTaskPlugin::yi_buy()
+{
+    LogTraceFunction;
+
+    const std::string& theme = m_config->get_theme();
+    const auto& yi = RoguelikeShopping.get_yi_trader(theme);
+    if (!yi.enabled) {
+        LogInfo << __FUNCTION__ << "| Custom v3: Yi trader purchases are not enabled for theme " << theme;
+        return true;
+    }
+    for (const char* suffix :
+         { "@Roguelike@StageYiTraderAnalyze", "@Roguelike@StageYiTraderDialogAnalyze",
+           "@Roguelike@StageYiTraderDurability" }) {
+        if (Task.get(theme + suffix) == nullptr) {
+            LogError << __FUNCTION__ << "| Custom v3: task not found: " << theme + suffix
+                     << "; the deployed theme is too old for Yi trader purchases.";
+            return true;
+        }
+    }
+
+    auto name_matches = [](const std::string& lhs, const std::string& rhs) {
+        return !lhs.empty() && !rhs.empty() &&
+               (lhs.find(rhs) != std::string::npos || rhs.find(lhs) != std::string::npos);
+    };
+    auto is_blacklisted = [&yi, &name_matches](const std::string& item_name) {
+        return std::ranges::any_of(yi.blacklist, [&name_matches, &item_name](const std::string& entry) {
+            return name_matches(item_name, entry);
+        });
+    };
+
+    // the shop screen may need a moment to appear after entering the node
+    std::vector<YiCard> cards;
+    for (int i = 0; i < 10 && cards.empty() && !need_exit(); ++i) {
+        cards = yi_analyze_cards();
+        if (cards.empty()) {
+            sleep(600);
+        }
+    }
+    if (cards.empty()) {
+        LogInfo << __FUNCTION__ << "| Custom v3: Yi shop screen not detected, nothing to buy.";
+        return true;
+    }
+    for (const auto& card : cards) {
+        LogInfo << __FUNCTION__ << "| Custom v3: Yi shop card slot " << card.slot << ": " << card.name << ", price "
+                << (card.price ? std::to_string(*card.price) : std::string("?")) << (card.sold_out ? ", sold out" : "");
+    }
+
+    std::unordered_set<int> excluded_slots;
+    int purchases = 0;
+    while (purchases < 6 && !need_exit()) {
+        const auto durability = yi_read_durability();
+        if (!durability) {
+            LogWarn << __FUNCTION__
+                    << "| Custom v3: Yi durability unreadable; stop buying (the floor rule cannot be applied).";
+            break;
+        }
+        cards = yi_analyze_cards();
+        const YiCard* best = nullptr;
+        for (const auto& card : cards) {
+            if (card.sold_out || card.name.empty() || !card.price || excluded_slots.contains(card.slot)) {
+                continue;
+            }
+            if (is_blacklisted(card.name)) {
+                continue;
+            }
+            if (*durability - *card.price < yi.durability_floor) {
+                continue;
+            }
+            // most expensive first, so the durability budget goes to the
+            // higher-priced relics while the floor still allows them
+            if (best == nullptr || *card.price > *best->price) {
+                best = &card;
+            }
+        }
+        if (best == nullptr) {
+            break;
+        }
+        const YiCard target = *best;
+        LogInfo << __FUNCTION__ << "| Custom v3: Yi trader tries to buy " << target.name << " for " << *target.price
+                << " durability (current " << *durability << ", floor " << yi.durability_floor << ")";
+        ctrler()->click(target.click_rect);
+        sleep(900);
+
+        std::string dialog_name;
+        int dialog_price = -1;
+        Rect buy_rect;
+        Rect back_rect;
+        if (!yi_read_dialog(dialog_name, dialog_price, buy_rect, back_rect)) {
+            // the dialog may just be late; if it is open after all, back out of
+            // it so the next analysis does not run against the dialog screen
+            sleep(500);
+            if (yi_read_dialog(dialog_name, dialog_price, buy_rect, back_rect)) {
+                ctrler()->click(back_rect);
+                sleep(600);
+            }
+            LogWarn << __FUNCTION__ << "| Custom v3: Yi purchase dialog did not open for " << target.name
+                    << "; skipping this card.";
+            excluded_slots.emplace(target.slot);
+            continue;
+        }
+        if (!name_matches(dialog_name, target.name) || dialog_price != *target.price || is_blacklisted(dialog_name)) {
+            LogWarn << __FUNCTION__ << "| Custom v3: Yi dialog mismatch (card " << target.name << " / " << *target.price
+                    << ", dialog " << dialog_name << " / " << dialog_price << "); backing out.";
+            ctrler()->click(back_rect);
+            sleep(600);
+            excluded_slots.emplace(target.slot);
+            continue;
+        }
+        ctrler()->click(buy_rect);
+        sleep(900);
+        ++purchases;
+
+        bool verified = false;
+        for (const auto& card : yi_analyze_cards()) {
+            if (card.slot == target.slot && card.sold_out) {
+                verified = true;
+            }
+        }
+        if (!verified) {
+            if (const auto after = yi_read_durability(); after && *after == *durability - *target.price) {
+                verified = true;
+            }
+        }
+        if (!verified) {
+            LogWarn << __FUNCTION__ << "| Custom v3: Yi purchase of " << target.name
+                    << " could not be verified; stop buying.";
+            break;
+        }
+        LogInfo << __FUNCTION__ << "| Custom v3: Yi trader bought " << target.name << " for " << *target.price
+                << " durability.";
+    }
+
+    LogInfo << __FUNCTION__ << "| Custom v3: Yi trader done, " << purchases << " purchase(s).";
+    return true;
 }

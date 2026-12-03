@@ -59,11 +59,35 @@ bool asst::RoguelikeShoppingConfig::parse_goods(const json::array& json, std::ve
     return true;
 }
 
+const asst::RoguelikeYiTraderConfig&
+    asst::RoguelikeShoppingConfig::get_yi_trader(const std::string& theme) const noexcept
+{
+    static const RoguelikeYiTraderConfig empty_config;
+    const auto it = m_yi_trader.find(theme);
+    return it != m_yi_trader.cend() ? it->second : empty_config;
+}
+
 bool asst::RoguelikeShoppingConfig::parse(const json::value& json)
 {
     LogTraceFunction;
 
     const std::string theme = json.at("theme").as_string();
+
+    // custom v3: optional Yi trader section, read for every theme before the
+    // strategy/legacy split below; absent means the feature stays off
+    m_yi_trader.erase(theme);
+    if (auto yi_opt = json.find<json::object>("yi_trader")) {
+        RoguelikeYiTraderConfig yi;
+        const auto& yi_json = yi_opt.value();
+        yi.enabled = yi_json.get("enabled", false);
+        yi.durability_floor = yi_json.get("durability_floor", 5);
+        if (auto list_opt = yi_json.find<json::array>("blacklist")) {
+            for (const auto& name_json : list_opt.value()) {
+                yi.blacklist.emplace_back(name_json.as_string());
+            }
+        }
+        m_yi_trader.emplace(theme, std::move(yi));
+    }
     const bool strategy_shopping = strategy_shopping_enabled(theme);
     if (!strategy_shopping) {
         return parse_legacy(json, theme);
@@ -166,4 +190,5 @@ void asst::RoguelikeShoppingConfig::clear()
 {
     m_goods.clear();
     m_tables.clear();
+    m_yi_trader.clear();
 }

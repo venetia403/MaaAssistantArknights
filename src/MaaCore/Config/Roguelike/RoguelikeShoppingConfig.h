@@ -24,6 +24,18 @@ struct RoguelikeGoods
     std::optional<int> price; // 填写时余额不足就跳过，去看下一件
 };
 
+// custom v3: Yi trader (易与, the shop inside JieGarden's BoskyPassage) settings.
+// Prices there are paid in durability (life), not ingots, so purchases are gated by a
+// blacklist plus a durability floor: everything on sale is bought unless its name is
+// on the blacklist. Names are matched against on-screen OCR as-is, i.e. they must be
+// written in the client language (the JP names for the JP client).
+struct RoguelikeYiTraderConfig
+{
+    bool enabled = false;
+    int durability_floor = 5; // never buy when durability - price would drop below this
+    std::vector<std::string> blacklist;
+};
+
 class RoguelikeShoppingConfig final : public MAA_NS::SingletonHolder<RoguelikeShoppingConfig>, public AbstractConfig
 {
 public:
@@ -52,6 +64,10 @@ public:
     [[nodiscard]] bool
         has_tables(const std::string& theme, const std::string& buy_table, const std::string& sell_table) const;
 
+    // custom v3: Yi trader settings of a theme; a static empty config (disabled)
+    // when the theme's shopping.json has no yi_trader section
+    const RoguelikeYiTraderConfig& get_yi_trader(const std::string& theme) const noexcept;
+
 private:
     struct Tables
     {
@@ -67,6 +83,7 @@ private:
 
     std::unordered_map<std::string, std::vector<RoguelikeGoods>> m_goods;
     std::unordered_map<std::string, Tables> m_tables;
+    std::unordered_map<std::string, RoguelikeYiTraderConfig> m_yi_trader; // <theme, config> custom v3
 };
 
 inline static auto& RoguelikeShopping = RoguelikeShoppingConfig::get_instance();
