@@ -32,6 +32,11 @@ protected:
     void slowly_swipe(bool to_left, int swipe_dist = 500);
 
 private:
+    // custom v3: choose and click a recruitment voucher card in StageGuidance,
+    // following the order list from the recruit config (see select_voucher_by_order)
+    bool select_voucher_by_order();
+    // custom v3: read the profession out of a voucher card title (bracketed part preferred)
+    battle::Role parse_voucher_role(const std::string& text) const;
     // 尝试招募指定助战干员
     bool recruit_support_char(const std::string& name, const int max_refresh);
     // 招募指定的自有干员
@@ -56,6 +61,7 @@ private:
     int m_reserve_count = 0;                // 本局已保存的招募券数量（custom v2 引入，v3 起仅作日志计数）
     mutable bool m_initail_recruit = false; // 是否第一次招募，第一次招募时会进行一些初始化操作
     mutable bool m_in_guidance = false;     // custom v3: 是否处于指点迷津（StageGuidance）内
+    mutable bool m_select_voucher = false;  // custom v3: a StageGuidanceSelectVoucher marker awaits handling
     bool m_starts_complete = false; // 开局干员是否已经招募，阵容中必须有开局干员，没有前仅招募start干员或预备干员
     bool m_team_complete = false;   // 阵容是否完备，阵容完备前，仅招募key干员或预备干员
     // 指定的黑流策略；刷等级为空时 Core 推断为会飞三层的 burn 系策略

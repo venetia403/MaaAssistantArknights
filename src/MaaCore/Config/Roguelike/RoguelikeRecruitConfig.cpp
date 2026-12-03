@@ -76,6 +76,14 @@ const std::vector<asst::RecruitPriorityOffset>
     return m_team_complete_condition.at(theme);
 }
 
+const std::vector<std::string>&
+    asst::RoguelikeRecruitConfig::get_guidance_voucher_order(const std::string& theme) const noexcept
+{
+    static const std::vector<std::string> empty_order;
+    const auto it = m_guidance_voucher_order.find(theme);
+    return it != m_guidance_voucher_order.cend() ? it->second : empty_order;
+}
+
 std::vector<int> asst::RoguelikeRecruitConfig::get_group_ids_of_oper(
     const std::string& theme,
     const std::string& oper_name) const noexcept
@@ -282,6 +290,14 @@ bool asst::RoguelikeRecruitConfig::parse(const json::value& json)
         m_team_complete_condition[theme].emplace_back(std::move(condition));
     }
 
+    // custom v3: optional order for spending recruitment vouchers in StageGuidance;
+    // operator names in spending order (highest first), editable without recompiling
+    if (auto opt = json.find<json::array>("guidance_voucher_order")) {
+        for (const auto& name_json : opt.value()) {
+            m_guidance_voucher_order[theme].emplace_back(name_json.as_string());
+        }
+    }
+
     return true;
 }
 
@@ -292,4 +308,5 @@ void asst::RoguelikeRecruitConfig::clear(const std::string& theme)
     m_oper_groups.erase(theme);
     m_team_complete_condition.erase(theme);
     m_team_complete_require.erase(theme);
+    m_guidance_voucher_order.erase(theme);
 }

@@ -55,6 +55,13 @@ bool asst::RoguelikeRecruitTaskPlugin::verify(AsstMsg msg, const json::value& de
         task_view.ends_with("Enter")) {
         m_in_guidance = false;
     }
+    // custom v3: in JieGarden the StageGuidanceSelectVoucher task is a JustReturn marker;
+    // the voucher card choice (order-list based) is made by this plugin in _run()
+    if (task_view.ends_with("Roguelike@StageGuidanceSelectVoucher") &&
+        m_config->get_theme() == RoguelikeTheme::JieGarden) {
+        m_select_voucher = true;
+        return true;
+    }
     if (task_view.ends_with("Roguelike@ChooseOper")) {
         return true;
     }
@@ -85,6 +92,13 @@ std::unordered_set<std::string> asst::RoguelikeRecruitTaskPlugin::calculate_cond
 bool asst::RoguelikeRecruitTaskPlugin::_run()
 {
     LogTraceFunction;
+
+    // custom v3: a StageGuidanceSelectVoucher marker is not a recruitment;
+    // spend one voucher following the guidance voucher order instead
+    if (m_select_voucher) {
+        m_select_voucher = false;
+        return select_voucher_by_order();
+    }
 
     ++m_recruit_count;
 
@@ -528,11 +542,153 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
     return recruit_appointed_char(char_name, is_rtl);
 }
 
+asst::battle::Role asst::RoguelikeRecruitTaskPlugin::parse_voucher_role(const std::string& text) const
+{
+    // profession names as printed on voucher cards, JP spellings first, then CN ones
+    static const std::vector<std::pair<std::string, battle::Role>> role_names = {
+        { "狙撃", battle::Role::Sniper },  { "狙击", battle::Role::Sniper },
+        { "先鋒", battle::Role::Pioneer }, { "先锋", battle::Role::Pioneer },
+        { "前衛", battle::Role::Warrior }, { "近卫", battle::Role::Warrior },
+        { "重装", battle::Role::Tank },    { "術師", battle::Role::Caster },
+        { "术士", battle::Role::Caster },  { "医療", battle::Role::Medic },
+        { "医疗", battle::Role::Medic },   { "補助", battle::Role::Support },
+        { "辅助", battle::Role::Support }, { "特殊", battle::Role::Special },
+        { "特种", battle::Role::Special },
+    };
+
+    auto search = [&role_names](const std::string_view target) -> battle::Role {
+        for (const auto& [name, role] : role_names) {
+            if (target.find(name) != std::string_view::npos) {
+                return role;
+            }
+        }
+        return battle::Role::Unknown;
+    };
+
+    // the bracketed part of the card title names the profession; prefer it over the whole
+    // text so a profession mentioned in the card description cannot shadow the title
+    const size_t open = text.find("【");
+    if (open != std::string::npos) {
+        if (const size_t close = text.find("】", open); close != std::string::npos) {
+            // both brackets are 3-byte UTF-8 sequences
+            const battle::Role role = search(std::string_view(text).substr(open + 3, close - open - 3));
+            if (role != battle::Role::Unknown) {
+                return role;
+            }
+        }
+    }
+    return search(text);
+}
+
+bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
+{
+    LogTraceFunction;
+
+    const std::string& theme = m_config->get_theme();
+    const std::string analyze_task_name = theme + "@Roguelike@StageGuidanceVoucherAnalyze";
+    if (Task.get(analyze_task_name) == nullptr) {
+        LogError << __FUNCTION__ << "| Custom v3: analyze task not found: " << analyze_task_name
+                 << "; the deployed theme is too old for order-based voucher selection.";
+        return false;
+    }
+
+    OCRer analyzer(ctrler()->get_image());
+    analyzer.set_task_info(analyze_task_name);
+    const auto results_opt = analyzer.analyze();
+    if (!results_opt) {
+        LogError << __FUNCTION__ << "| Custom v3: voucher screen OCR failed.";
+        return false;
+    }
+
+    struct VoucherCard
+    {
+        Rect rect;
+        battle::Role role = battle::Role::Unknown;
+        std::string text;
+    };
+    std::vector<VoucherCard> cards;
+    for (const auto& result : *results_opt) {
+        if (result.text.find("招集券") == std::string::npos) {
+            continue;
+        }
+        cards.emplace_back(result.rect, parse_voucher_role(result.text), result.text);
+    }
+    if (cards.empty()) {
+        LogInfo << __FUNCTION__ << "| Custom v3: no voucher cards on screen, nothing to click.";
+        return false;
+    }
+    for (const auto& card : cards) {
+        LogInfo << __FUNCTION__ << "| Custom v3: voucher card: " << card.text
+                << " (role " << static_cast<int>(card.role) << ")";
+    }
+
+    // legacy behaviour, kept as the fallback for every case the order does not cover:
+    // click the top-left card
+    auto click_top_left = [this, &cards]() {
+        const auto& card = *std::ranges::min_element(cards, [](const VoucherCard& lhs, const VoucherCard& rhs) {
+            return lhs.rect.y != rhs.rect.y ? lhs.rect.y < rhs.rect.y : lhs.rect.x < rhs.rect.x;
+        });
+        LogInfo << __FUNCTION__ << "| Custom v3: guidance voucher fallback, click top-left card: " << card.text;
+        ctrler()->click(card.rect);
+        return true;
+    };
+
+    const auto& order = RoguelikeRecruit.get_guidance_voucher_order(theme);
+    if (order.empty()) {
+        LogInfo << __FUNCTION__ << "| Custom v3: no guidance voucher order configured for theme " << theme;
+        return click_top_left();
+    }
+
+    // rank of a profession = position of its highest ordered operator that is not in the
+    // team yet; professions without such an operator take no part in the ordering
+    const auto& team_opers = m_config->status().opers;
+    std::unordered_map<battle::Role, size_t> role_rank;
+    std::unordered_map<battle::Role, std::string> role_target;
+    for (size_t i = 0; i != order.size(); ++i) {
+        const std::string& oper_name = order[i];
+        if (team_opers.contains(oper_name)) {
+            continue;
+        }
+        const battle::Role role = RoguelikeRecruit.get_oper_info(theme, oper_name).role;
+        if (role == battle::Role::Unknown || role_rank.contains(role)) {
+            continue;
+        }
+        role_rank.emplace(role, i);
+        role_target.emplace(role, oper_name);
+    }
+
+    const VoucherCard* best_card = nullptr;
+    size_t best_rank = order.size();
+    for (const auto& card : cards) {
+        const auto rank_it = role_rank.find(card.role);
+        if (rank_it == role_rank.cend()) {
+            continue;
+        }
+        if (best_card == nullptr || rank_it->second < best_rank ||
+            (rank_it->second == best_rank &&
+             (card.rect.y < best_card->rect.y ||
+              (card.rect.y == best_card->rect.y && card.rect.x < best_card->rect.x)))) {
+            best_card = &card;
+            best_rank = rank_it->second;
+        }
+    }
+    if (best_card == nullptr) {
+        LogInfo << __FUNCTION__ << "| Custom v3: no ordered profession on screen.";
+        return click_top_left();
+    }
+
+    LogInfo << __FUNCTION__ << "| Custom v3: guidance voucher order picks " << role_target.at(best_card->role)
+            << " next; click card: " << best_card->text;
+    ctrler()->click(best_card->rect);
+    return true;
+}
+
 void asst::RoguelikeRecruitTaskPlugin::reset_in_run_variables()
 {
     m_recruit_count = 0;
     m_reserve_count = 0;
     m_in_guidance = false;
+    m_select_voucher = false;
     m_starts_complete = false;
     m_team_complete = false;
     m_config->reset_start_oper_index();

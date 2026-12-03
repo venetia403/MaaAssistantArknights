@@ -90,6 +90,10 @@ public:
         return m_team_complete_require[theme];
     } // 所有完备度要求的数值总和
 
+    // custom v3: user-defined order for spending recruitment vouchers in StageGuidance
+    // (operator names, highest first); empty when the theme config does not define it
+    const std::vector<std::string>& get_guidance_voucher_order(const std::string& theme) const noexcept;
+
 protected:
     virtual bool parse(const json::value& json) override;
 
@@ -103,6 +107,7 @@ protected:
         m_oper_groups; // <theme, group_names> 保留此变量以保证可能用到的有序性
     std::unordered_map<std::string, std::vector<RecruitPriorityOffset>> m_team_complete_condition; // <theme, offsets>
     std::unordered_map<std::string, int> m_team_complete_require; // <theme, require> 阵容完备所需干员总数
+    std::unordered_map<std::string, std::vector<std::string>> m_guidance_voucher_order; // <theme, opers> custom v3
 };
 
 inline static auto& RoguelikeRecruit = RoguelikeRecruitConfig::get_instance();
