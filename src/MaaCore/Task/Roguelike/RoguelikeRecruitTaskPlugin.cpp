@@ -556,7 +556,7 @@ asst::battle::Role asst::RoguelikeRecruitTaskPlugin::parse_voucher_role(const st
         { "特种", battle::Role::Special },
     };
 
-    auto search = [&role_names](const std::string_view target) -> battle::Role {
+    auto search = [](const std::string_view target) -> battle::Role {
         for (const auto& [name, role] : role_names) {
             if (target.find(name) != std::string_view::npos) {
                 return role;
