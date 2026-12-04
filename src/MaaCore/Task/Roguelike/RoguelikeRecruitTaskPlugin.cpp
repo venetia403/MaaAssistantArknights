@@ -1,5 +1,6 @@
 #include "RoguelikeRecruitTaskPlugin.h"
 
+#include "Config/Miscellaneous/BattleDataConfig.h"
 #include "Config/TaskData.h"
 #include "Controller/Controller.h"
 #include "Task/ProcessTask.h"
@@ -649,7 +650,8 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
         if (team_opers.contains(oper_name)) {
             continue;
         }
-        const battle::Role role = RoguelikeRecruit.get_oper_info(theme, oper_name).role;
+        // parse() never fills RoguelikeOperInfo::role, so take the role from BattleData
+        const battle::Role role = BattleData.get_first_role(oper_name);
         if (role == battle::Role::Unknown || role_rank.contains(role)) {
             continue;
         }
