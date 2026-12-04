@@ -136,6 +136,9 @@ protected:
     std::unordered_set<battle::OperNameTag> m_full_opers;
     // custom v3: set when calc_stage_info fails by stage name resolution timeout (StageInfoError)
     bool m_stage_info_calc_failed = false;
+    // custom v3: consecutive stage info calc failures in this run; intentionally not reset by
+    // clear(), which runs once per battle, and reset only after a successful calc_stage_info()
+    int m_consecutive_stage_info_failures = 0;
 
     struct HomeInfo
     {

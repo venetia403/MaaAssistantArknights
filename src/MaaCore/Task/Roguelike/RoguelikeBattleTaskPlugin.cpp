@@ -66,7 +66,17 @@ bool asst::RoguelikeBattleTaskPlugin::_run()
         // calc_stage_info is called exactly once per battle entry, so this fires at most once
         // per battle.
         if (m_stage_info_calc_failed && !need_exit()) {
-            LogInfo << "Custom v3: stage info calc failed; abandoning this battle and continuing the run.";
+            if (m_consecutive_stage_info_failures >= 1) {
+                LogError << "Custom v3: stage info calc failed for the second consecutive battle "
+                            "(consecutive failures: "
+                         << m_consecutive_stage_info_failures
+                         << "); not abandoning this battle again and failing the run instead.";
+                return false;
+            }
+            ++m_consecutive_stage_info_failures;
+            LogInfo << "Custom v3: stage info calc failed; abandoning this battle and continuing the run. "
+                       "Consecutive stage info failures: "
+                    << m_consecutive_stage_info_failures;
             if (abandon()) {
                 // mirror the normal path: notify the battle end either way
                 auto info = basic_info_with_what("RoguelikeCombatEnd");
@@ -252,6 +262,7 @@ bool asst::RoguelikeBattleTaskPlugin::calc_stage_info()
     details["size"] = m_side_tile_info.size();
     callback(AsstMsg::SubTaskExtraInfo, cb_info);
 
+    m_consecutive_stage_info_failures = 0;
     return true;
 }
 
