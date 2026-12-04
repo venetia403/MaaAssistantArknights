@@ -685,6 +685,8 @@ bool asst::RoguelikeShoppingTaskPlugin::yi_buy()
                     << "| Custom v3: Yi durability unreadable; stop buying (the floor rule cannot be applied).";
             break;
         }
+        LogInfo << __FUNCTION__ << "| Custom v3: Yi durability is " << *durability << " (floor "
+                << yi.durability_floor << ").";
         cards = yi_analyze_cards();
         const YiCard* best = nullptr;
         for (const auto& card : cards) {
@@ -695,6 +697,9 @@ bool asst::RoguelikeShoppingTaskPlugin::yi_buy()
                 continue;
             }
             if (*durability - *card.price < yi.durability_floor) {
+                LogInfo << __FUNCTION__ << "| Custom v3: Yi card " << card.name << " (price " << *card.price
+                        << ") skipped: buying it would breach the durability floor (current " << *durability
+                        << ", floor " << yi.durability_floor << ").";
                 continue;
             }
             // most expensive first, so the durability budget goes to the
