@@ -496,7 +496,12 @@ void asst::RoguelikeBattleTaskPlugin::try_use_diaochang_skill(const cv::Mat& ima
     }
     const std::string device_task = "JieGarden@Roguelike@StageDiaochang";
     const std::string skill_task = "JieGarden@Roguelike@StageDiaochangSkill";
-    if (Task.get(device_task) == nullptr || Task.get(skill_task) == nullptr) {
+    if (!m_diaochang_tasks_checked) {
+        // Task.get logs an error for unknown names, so probe only once
+        m_diaochang_tasks_checked = true;
+        m_diaochang_tasks_present = Task.get(device_task) != nullptr && Task.get(skill_task) != nullptr;
+    }
+    if (!m_diaochang_tasks_present) {
         if (!m_diaochang_missing_logged) {
             m_diaochang_missing_logged = true;
             LogInfo << __FUNCTION__ << "| Custom v3: Diaochang templates not in theme; skill trigger dormant.";
@@ -942,6 +947,8 @@ void asst::RoguelikeBattleTaskPlugin::clear()
     m_stage_info_calc_failed = false;
     m_diaochang_last_use = {};
     m_diaochang_missing_logged = false;
+    m_diaochang_tasks_checked = false;
+    m_diaochang_tasks_present = false;
     m_homes_status.clear();
     m_blocking_for_home_index.clear();
     m_medic_for_home_index.clear();

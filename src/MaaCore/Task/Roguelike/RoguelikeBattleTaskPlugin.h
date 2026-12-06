@@ -144,6 +144,8 @@ protected:
     // custom v3: Diaochang skill state; reset per battle in clear()
     std::chrono::steady_clock::time_point m_diaochang_last_use {};
     bool m_diaochang_missing_logged = false;
+    bool m_diaochang_tasks_checked = false;
+    bool m_diaochang_tasks_present = false;
 
     struct HomeInfo
     {
