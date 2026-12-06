@@ -535,6 +535,14 @@ std::optional<int> asst::RoguelikeShoppingTaskPlugin::yi_read_durability()
                 std::ranges::all_of(text.substr(begin, end - begin + 1), [](char c) { return c >= '0' && c <= '9'; })) {
                 candidates.push_back({ std::stoi(text.substr(begin, end - begin + 1)), result.rect.x, result.score });
             }
+            else if (
+                begin != std::string::npos && end == begin && (text[begin] == 'V' || text[begin] == 'v') &&
+                result.score >= 0.7 && result.rect.x >= 160 && result.rect.x <= 200) {
+                // field sample 2026-12-07: a current value of 7 is read as
+                // "V" (score 0.77) in the counter position, while 8 and 12
+                // read cleanly above 0.99; accept only that exact shape
+                candidates.push_back({ 7, result.rect.x, result.score });
+            }
         }
         std::ranges::sort(candidates, [](const Candidate& lhs, const Candidate& rhs) { return lhs.x < rhs.x; });
         if (!candidates.empty()) {
@@ -542,7 +550,7 @@ std::optional<int> asst::RoguelikeShoppingTaskPlugin::yi_read_durability()
             const int maximum = candidates.size() > 1 ? candidates[1].value : -1;
             LogInfo << __FUNCTION__ << "| Custom v3: Yi durability split-box read: current " << current << " / max "
                     << maximum << ".";
-            if (current >= 0 && current <= 40 &&
+            if (current >= 3 && current <= 40 &&
                 (maximum < 0 || (maximum >= 3 && maximum <= 40 && current <= maximum))) {
                 return current;
             }
@@ -817,7 +825,7 @@ bool asst::RoguelikeShoppingTaskPlugin::yi_buy()
             continue;
         }
         ctrler()->click(buy_rect);
-        sleep(900);
+        sleep(1500);
         ++purchases;
 
         // a purchase only counts as verified when the re-read durability
