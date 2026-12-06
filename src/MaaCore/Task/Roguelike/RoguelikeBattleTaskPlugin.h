@@ -93,6 +93,8 @@ protected:
 
     void check_drone_tiles();
     void wait_until_start_button_clicked();
+    // custom v3: JieGarden Diaochang device skill (cost >= 30, manual trigger)
+    void try_use_diaochang_skill(const cv::Mat& image);
 
     std::vector<Point> available_locations(const battle::DeploymentOper& oper) const;
     std::vector<Point> available_locations(battle::LocationType type) const;
@@ -139,6 +141,9 @@ protected:
     // custom v3: consecutive stage info calc failures in this run; intentionally not reset by
     // clear(), which runs once per battle, and reset only after a successful calc_stage_info()
     int m_consecutive_stage_info_failures = 0;
+    // custom v3: Diaochang skill state; reset per battle in clear()
+    std::chrono::steady_clock::time_point m_diaochang_last_use {};
+    bool m_diaochang_missing_logged = false;
 
     struct HomeInfo
     {

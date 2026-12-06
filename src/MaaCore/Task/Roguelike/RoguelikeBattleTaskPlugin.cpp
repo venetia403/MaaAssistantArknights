@@ -14,6 +14,7 @@
 #include "Controller/Controller.h"
 #include "Task/ProcessTask.h"
 #include "Utils/Logger.hpp"
+#include "Vision/Matcher.h"
 #include "Vision/RegionOCRer.h"
 
 using namespace asst::battle;
@@ -477,6 +478,57 @@ bool asst::RoguelikeBattleTaskPlugin::do_best_deploy()
     return is_success;
 }
 
+// custom v3: the JieGarden Diaochang device summons enemies on a timer; its
+// skill (20 cost, stops summoning, 150 s manual cooldown) is triggered by
+// tapping the device and then the skill button in its panel. Fire it when
+// the deployment cost reaches 30 so the 20-cost payment never starves the
+// deploy plan. Detection is template based and stays dormant until the
+// theme provides StageDiaochang / StageDiaochangSkill templates.
+void asst::RoguelikeBattleTaskPlugin::try_use_diaochang_skill(const cv::Mat& image)
+{
+    if (m_config->get_theme() != "JieGarden" || m_first_deploy || m_cost < 30) {
+        return;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (m_diaochang_last_use != std::chrono::steady_clock::time_point {} &&
+        now - m_diaochang_last_use < std::chrono::seconds(150)) {
+        return;
+    }
+    const std::string device_task = "JieGarden@Roguelike@StageDiaochang";
+    const std::string skill_task = "JieGarden@Roguelike@StageDiaochangSkill";
+    if (Task.get(device_task) == nullptr || Task.get(skill_task) == nullptr) {
+        if (!m_diaochang_missing_logged) {
+            m_diaochang_missing_logged = true;
+            LogInfo << __FUNCTION__ << "| Custom v3: Diaochang templates not in theme; skill trigger dormant.";
+        }
+        return;
+    }
+    Matcher device_analyzer(image);
+    device_analyzer.set_task_info(device_task);
+    const auto device = device_analyzer.analyze();
+    if (!device) {
+        return;
+    }
+    LogInfo << __FUNCTION__ << "| Custom v3: Diaochang device at [" << device->rect.x << "," << device->rect.y
+            << "] score " << device->score << ", cost " << m_cost << "; opening its panel.";
+    ctrler()->click(device->rect);
+    sleep(700);
+    Matcher skill_analyzer(ctrler()->get_image());
+    skill_analyzer.set_task_info(skill_task);
+    const auto skill = skill_analyzer.analyze();
+    if (!skill) {
+        LogWarn << __FUNCTION__ << "| Custom v3: Diaochang skill button not found; closing panel.";
+        ctrler()->click(Rect(640, 120, 20, 20));
+        sleep(400);
+        m_diaochang_last_use = now; // do not hammer the panel every frame
+        return;
+    }
+    ctrler()->click(skill->rect);
+    sleep(700);
+    m_diaochang_last_use = std::chrono::steady_clock::now();
+    LogInfo << __FUNCTION__ << "| Custom v3: Diaochang skill triggered at cost " << m_cost << ".";
+}
+
 bool asst::RoguelikeBattleTaskPlugin::do_once(const cv::Mat& image, const cv::Mat& image_prev)
 {
     check_drone_tiles();
@@ -526,6 +578,7 @@ bool asst::RoguelikeBattleTaskPlugin::do_once(const cv::Mat& image, const cv::Ma
     }
     update_cost(image, image_prev);
     update_kills(image, image_prev);
+    try_use_diaochang_skill(image);
 
     std::unordered_set<std::string> cur_cooling;
     size_t cur_available_count = 0;   // without drones
@@ -887,6 +940,8 @@ void asst::RoguelikeBattleTaskPlugin::clear()
     m_ranged_full = false;
     m_full_opers.clear();
     m_stage_info_calc_failed = false;
+    m_diaochang_last_use = {};
+    m_diaochang_missing_logged = false;
     m_homes_status.clear();
     m_blocking_for_home_index.clear();
     m_medic_for_home_index.clear();
