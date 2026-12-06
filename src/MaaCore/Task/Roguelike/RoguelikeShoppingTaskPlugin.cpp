@@ -503,13 +503,47 @@ std::optional<int> asst::RoguelikeShoppingTaskPlugin::yi_read_durability()
             LogWarn << __FUNCTION__ << "| Custom v3: Yi durability OCR found nothing in the header ROI.";
             continue;
         }
+
+        // detection splits the counter by color/size: the cyan current value
+        // and the gray "/<max>" come back as separate boxes (field sample
+        // 2026-12-07: "12" score 0.99997, "12" score 0.99990, shield "1"
+        // score 0.37). Accept a slash form in one box first; otherwise take
+        // the leftmost high-score bare number as current and the next one
+        // to its right as max, with the same sanity checks.
+        struct Candidate
+        {
+            int value;
+            int x;
+            double score;
+        };
+
+        std::vector<Candidate> candidates;
         for (const auto& result : *results_opt) {
             int current = -1;
             int maximum = -1;
             const bool parsed = parse_counter(result.text, current, maximum);
             LogInfo << __FUNCTION__ << "| Custom v3: Yi durability raw OCR: \"" << result.text << "\" score "
-                    << result.score << " -> current " << current << " / max " << maximum << ".";
+                    << result.score << " rect [" << result.rect.x << "," << result.rect.y << "," << result.rect.width
+                    << "," << result.rect.height << "] -> current " << current << " / max " << maximum << ".";
             if (parsed && result.score >= 0.6) {
+                return current;
+            }
+            const std::string& text = result.text;
+            const size_t begin = text.find_first_not_of(' ');
+            const size_t end = text.find_last_not_of(' ');
+            if (begin != std::string::npos && result.score >= 0.6 &&
+                std::ranges::all_of(text.substr(begin, end - begin + 1), [](char c) { return c >= '0' && c <= '9'; })) {
+                candidates.push_back({ std::stoi(text.substr(begin, end - begin + 1)), result.rect.x, result.score });
+            }
+        }
+        std::ranges::sort(candidates, [](const Candidate& lhs, const Candidate& rhs) { return lhs.x < rhs.x; });
+        if (!candidates.empty()) {
+            const int current = candidates.front().value;
+            const int maximum = candidates.size() > 1 ? candidates[1].value : -1;
+            LogInfo << __FUNCTION__ << "| Custom v3: Yi durability split-box read: current " << current << " / max "
+                    << maximum << ".";
+            if (current >= 0 && current <= 40 &&
+                (maximum < 0 || (maximum >= 3 && maximum <= 40 && current <= maximum))) {
                 return current;
             }
         }
