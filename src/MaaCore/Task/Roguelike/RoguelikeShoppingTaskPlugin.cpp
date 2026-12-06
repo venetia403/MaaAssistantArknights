@@ -372,6 +372,7 @@ std::vector<asst::RoguelikeShoppingTaskPlugin::YiCard> asst::RoguelikeShoppingTa
         bool sold_out = false;
         bool seen = false;
     };
+
     std::array<SlotState, 6> slots;
 
     auto parse_bare_number = [](const std::string& text) -> std::optional<int> {
@@ -453,31 +454,70 @@ std::optional<int> asst::RoguelikeShoppingTaskPlugin::yi_read_durability()
         return std::nullopt;
     }
 
-    RegionOCRer ocr(ctrler()->get_image());
-    ocr.set_task_info(task_name);
-    ocr.set_use_raw(false);
-    ocr.set_replace(Task.get<OcrTaskInfo>("NumberOcrReplace")->replace_map);
-    if (!ocr.analyze()) {
-        return std::nullopt;
-    }
-    // the header shows "<current>/<max>"; only the current value matters
-    const std::string& text = ocr.get_result().text;
-    int value = 0;
-    bool any = false;
-    for (const char c : text) {
-        if (c >= '0' && c <= '9') {
-            value = value * 10 + (c - '0');
-            any = true;
+    // custom v3 fix (2026-12-06): do NOT read this counter through
+    // RegionOCRer. Its masked mode binarizes the ROI at gray >= 140, which
+    // erases the cyan current value and the gray "/<max>" entirely; only the
+    // white chess icon and background fragments survived, OCR returned
+    // garbage ("一UL", score 0.43), and the shared NumberOcrReplace
+    // L->1 rule turned it into a fake durability of 1, silently blocking
+    // every purchase since deployment. The counter itself sits in the usual
+    // header spot (verified on the 2026-12-03 observation screenshots), so
+    // run detection OCR over the header ROI and strictly parse
+    // "<current>/<max>" out of the results: anything else is unreadable,
+    // never a number.
+    const auto parse_counter = [](const std::string& text, int& current, int& maximum) {
+        const auto slash = text.find('/');
+        if (slash == std::string::npos) {
+            return false;
         }
-        else if (any) {
-            break;
+        const auto parse_side = [](const std::string& side) {
+            int value = 0;
+            bool any = false;
+            for (const char c : side) {
+                if (c >= '0' && c <= '9') {
+                    value = value * 10 + (c - '0');
+                    any = true;
+                }
+                else if (c != ' ') {
+                    return -1;
+                }
+            }
+            return any ? value : -1;
+        };
+        current = parse_side(text.substr(0, slash));
+        maximum = parse_side(text.substr(slash + 1));
+        return current >= 0 && maximum >= 3 && maximum <= 40 && current <= maximum;
+    };
+
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (attempt > 0) {
+            sleep(500);
         }
+        OCRer analyzer(ctrler()->get_image());
+        analyzer.set_task_info(task_name);
+        // only normalize the two look-alikes that can appear in a genuine
+        // "<current>/<max>" read; never the shared NumberOcrReplace map
+        analyzer.set_replace({ { "[Oo]", "0" }, { "／", "/" } });
+        const auto results_opt = analyzer.analyze();
+        if (!results_opt) {
+            LogWarn << __FUNCTION__ << "| Custom v3: Yi durability OCR found nothing in the header ROI.";
+            continue;
+        }
+        for (const auto& result : *results_opt) {
+            int current = -1;
+            int maximum = -1;
+            const bool parsed = parse_counter(result.text, current, maximum);
+            LogInfo << __FUNCTION__ << "| Custom v3: Yi durability raw OCR: \"" << result.text << "\" score "
+                    << result.score << " -> current " << current << " / max " << maximum << ".";
+            if (parsed && result.score >= 0.6) {
+                return current;
+            }
+        }
+        LogWarn << __FUNCTION__
+                << "| Custom v3: Yi durability read rejected (format/score/sanity); "
+                   "treating as unreadable.";
     }
-    if (!any) {
-        LogWarn << __FUNCTION__ << "| Custom v3: Yi durability not readable from: " << text;
-        return std::nullopt;
-    }
-    return value;
+    return std::nullopt;
 }
 
 bool asst::RoguelikeShoppingTaskPlugin::yi_read_dialog(
@@ -639,9 +679,9 @@ bool asst::RoguelikeShoppingTaskPlugin::yi_buy()
         LogInfo << __FUNCTION__ << "| Custom v3: Yi trader purchases are not enabled for theme " << theme;
         return true;
     }
-    for (const char* suffix :
-         { "@Roguelike@StageYiTraderAnalyze", "@Roguelike@StageYiTraderDialogAnalyze",
-           "@Roguelike@StageYiTraderDurability" }) {
+    for (const char* suffix : { "@Roguelike@StageYiTraderAnalyze",
+                                "@Roguelike@StageYiTraderDialogAnalyze",
+                                "@Roguelike@StageYiTraderDurability" }) {
         if (Task.get(theme + suffix) == nullptr) {
             LogError << __FUNCTION__ << "| Custom v3: task not found: " << theme + suffix
                      << "; the deployed theme is too old for Yi trader purchases.";
@@ -685,8 +725,8 @@ bool asst::RoguelikeShoppingTaskPlugin::yi_buy()
                     << "| Custom v3: Yi durability unreadable; stop buying (the floor rule cannot be applied).";
             break;
         }
-        LogInfo << __FUNCTION__ << "| Custom v3: Yi durability is " << *durability << " (floor "
-                << yi.durability_floor << ").";
+        LogInfo << __FUNCTION__ << "| Custom v3: Yi durability is " << *durability << " (floor " << yi.durability_floor
+                << ").";
         cards = yi_analyze_cards();
         const YiCard* best = nullptr;
         for (const auto& card : cards) {
