@@ -531,7 +531,7 @@ std::optional<int> asst::RoguelikeShoppingTaskPlugin::yi_read_durability()
             const std::string& text = result.text;
             const size_t begin = text.find_first_not_of(' ');
             const size_t end = text.find_last_not_of(' ');
-            if (begin != std::string::npos && result.score >= 0.6 &&
+            if (begin != std::string::npos && result.score >= 0.9 &&
                 std::ranges::all_of(text.substr(begin, end - begin + 1), [](char c) { return c >= '0' && c <= '9'; })) {
                 candidates.push_back({ std::stoi(text.substr(begin, end - begin + 1)), result.rect.x, result.score });
             }
@@ -820,15 +820,19 @@ bool asst::RoguelikeShoppingTaskPlugin::yi_buy()
         sleep(900);
         ++purchases;
 
+        // a purchase only counts as verified when the re-read durability
+        // dropped by exactly the price; a sold-out card alone is not proof
+        // the floor rule was applied to the right counter
         bool verified = false;
-        for (const auto& card : yi_analyze_cards()) {
-            if (card.slot == target.slot && card.sold_out) {
-                verified = true;
-            }
+        if (const auto after = yi_read_durability(); after && *after == *durability - *target.price) {
+            verified = true;
         }
-        if (!verified) {
-            if (const auto after = yi_read_durability(); after && *after == *durability - *target.price) {
-                verified = true;
+        else {
+            for (const auto& card : yi_analyze_cards()) {
+                if (card.slot == target.slot && card.sold_out) {
+                    LogWarn << __FUNCTION__ << "| Custom v3: Yi card " << target.name
+                            << " is sold out but the durability decrement could not be confirmed.";
+                }
             }
         }
         if (!verified) {
