@@ -344,6 +344,17 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                     if (oper_info.elite < 2) { // 若未精二，则晋升无意义
                         priority = 0;
                     }
+                    // oligarchy policy (2026-12-07): inside StageGuidance, promoting an
+                    // ordered operator beats recruiting a new carry of the same profession
+                    if (priority > 0 && m_in_guidance) {
+                        const auto& order = RoguelikeRecruit.get_guidance_voucher_order(m_config->get_theme());
+                        if (std::ranges::find(order, oper_info.name) != order.cend()) {
+                            priority += 5'000;
+                            LogInfo << __FUNCTION__
+                                    << "| Custom v3: guidance promotion boost for ordered operator: "
+                                    << oper_info.name;
+                        }
+                    }
                 }
             }
             else {
@@ -640,27 +651,38 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
         return click_top_left();
     }
 
-    // rank of a profession = position of its highest ordered operator that is not in the
-    // team yet; professions without such an operator take no part in the ordering
+    // oligarchy policy (2026-12-07): promoting an ordered operator already in the team
+    // at elite 1 (core first, then carries in order) outranks recruiting a new carry.
+    // rank of a profession = tier * order.size() + position of its highest ordered
+    // operator, where tier 0 is a promotable owned operator and tier 1 is an operator
+    // not in the team yet; professions without either take no part in the ordering
     const auto& team_opers = m_config->status().opers;
     std::unordered_map<battle::Role, size_t> role_rank;
     std::unordered_map<battle::Role, std::string> role_target;
     for (size_t i = 0; i != order.size(); ++i) {
         const std::string& oper_name = order[i];
-        if (team_opers.contains(oper_name)) {
-            continue;
+        size_t tier = 1;
+        if (const auto team_it = team_opers.find(oper_name); team_it != team_opers.cend()) {
+            if (team_it->second.elite != 1) {
+                continue;
+            }
+            tier = 0;
         }
         // parse() never fills RoguelikeOperInfo::role, so take the role from BattleData
         const battle::Role role = BattleData.get_first_role(oper_name);
-        if (role == battle::Role::Unknown || role_rank.contains(role)) {
+        if (role == battle::Role::Unknown) {
             continue;
         }
-        role_rank.emplace(role, i);
-        role_target.emplace(role, oper_name);
+        const size_t rank = tier * order.size() + i;
+        if (const auto rank_it = role_rank.find(role); rank_it != role_rank.cend() && rank_it->second <= rank) {
+            continue;
+        }
+        role_rank[role] = rank;
+        role_target[role] = oper_name;
     }
 
     const VoucherCard* best_card = nullptr;
-    size_t best_rank = order.size();
+    size_t best_rank = std::numeric_limits<size_t>::max();
     for (const auto& card : cards) {
         const auto rank_it = role_rank.find(card.role);
         if (rank_it == role_rank.cend()) {
