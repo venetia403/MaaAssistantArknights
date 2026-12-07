@@ -34,7 +34,7 @@ bool asst::RoguelikeSettlementTaskPlugin::verify(AsstMsg msg, const json::value&
 bool asst::RoguelikeSettlementTaskPlugin::_run()
 {
     LogTraceFunction;
-    const auto& task = Task.get("RoguelikeSettlementConfirm");
+    const auto& task = Task.get(m_config->get_theme() + "@RoguelikeSettlementConfirm");
     auto json_msg = basic_info_with_what("RoguelikeSettlement");
     json_msg["details"]["game_pass"] = m_game_pass;
 
