@@ -667,6 +667,7 @@ std::optional<std::pair<int, int>>
     struct Token
     {
         int value;
+        int digits;
         int x;
         size_t seq;
         double score;
@@ -676,8 +677,15 @@ std::optional<std::pair<int, int>>
         if (attempt > 0) {
             sleep(500);
         }
+        // field run v14youke1 (2026-12-08): the normal recruit screen showed
+        // nothing in the top-right ROI, so the retry falls back to the
+        // centred-bar ROI. The voucher / guidance screens retry their own.
+        std::string attempt_task = task_name;
+        if (attempt > 0 && !guidance_recruit_screen && std::string(context) == "recruit") {
+            attempt_task = m_config->get_theme() + "@Roguelike@StageGuidanceHopeAnalyze";
+        }
         OCRer analyzer(ctrler()->get_image());
-        analyzer.set_task_info(task_name);
+        analyzer.set_task_info(attempt_task);
         const auto results_opt = analyzer.analyze();
         if (!results_opt) {
             LogWarn << __FUNCTION__ << "| Custom v3: hope shadow: context=" << context
@@ -701,6 +709,7 @@ std::optional<std::pair<int, int>>
             // guessing. O/o counts as 0 only next to a real digit.
             const std::string& text = result.text;
             int value = -1;
+            int digits = 0;
             for (size_t i = 0; i <= text.size(); ++i) {
                 int digit = -1;
                 if (i < text.size() && text[i] >= '0' && text[i] <= '9') {
@@ -714,10 +723,12 @@ std::optional<std::pair<int, int>>
                 }
                 if (digit >= 0) {
                     value = (value < 0 ? 0 : value) * 10 + digit;
+                    ++digits;
                 }
                 else if (value >= 0) {
-                    tokens.push_back({ value, result.rect.x, seq++, result.score });
+                    tokens.push_back({ value, digits, result.rect.x, seq++, result.score });
                     value = -1;
+                    digits = 0;
                 }
             }
         }
@@ -726,12 +737,41 @@ std::optional<std::pair<int, int>>
         });
 
         std::optional<std::pair<int, int>> reading;
-        if (tokens.size() == 2 && tokens[0].value <= tokens[1].value && tokens[1].value >= 1 &&
-            tokens[1].value <= 99) {
+        if (tokens.size() == 2 && tokens[0].value <= tokens[1].value && tokens[1].value >= 6 &&
+            tokens[1].value <= 40) {
             reading = std::pair { tokens[0].value, tokens[1].value };
         }
-        else if (tokens.size() == 1 && tokens[0].value <= 99) {
-            reading = std::pair { tokens[0].value, -1 };
+        else if (tokens.size() == 1) {
+            // field run v14youke1 (2026-12-08): the display is
+            // ｢◀current ◀maximum｣ with no separator glyph the OCR keeps, so
+            // the pair merges into one run (｢1214｣ = 12/14, ｢814｣ = 8/14).
+            // A merged run is only split when the whole value is implausible
+            // as either side alone (maximum hope stays within 6..40), which
+            // keeps the split unambiguous. A lone value of 6..40 is a
+            // partial read (the guidance bar read only the maximum ｢14｣)
+            // and is rejected; a lone value up to 5 can only be the current
+            // side, since the maximum never drops below 6.
+            const int value = tokens[0].value;
+            if (value <= 5) {
+                reading = std::pair { value, -1 };
+            }
+            else if (value > 40 && tokens[0].digits >= 2) {
+                for (const int tail_digits : { 2, 1 }) {
+                    if (tokens[0].digits <= tail_digits) {
+                        continue;
+                    }
+                    int divisor = 1;
+                    for (int i = 0; i < tail_digits; ++i) {
+                        divisor *= 10;
+                    }
+                    const int current = value / divisor;
+                    const int maximum = value % divisor;
+                    if (maximum >= 6 && maximum <= 40 && current <= maximum) {
+                        reading = std::pair { current, maximum };
+                        break;
+                    }
+                }
+            }
         }
         if (reading) {
             LogInfo << __FUNCTION__ << "| Custom v3: hope shadow: context=" << context << " mode=" << policy.mode
