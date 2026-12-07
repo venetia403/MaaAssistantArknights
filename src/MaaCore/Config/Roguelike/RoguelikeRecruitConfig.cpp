@@ -84,6 +84,13 @@ const std::vector<std::string>&
     return it != m_guidance_voucher_order.cend() ? it->second : empty_order;
 }
 
+asst::RoguelikeRecruitConfig::GuidanceHopePolicy
+    asst::RoguelikeRecruitConfig::get_guidance_hope_policy(const std::string& theme) const noexcept
+{
+    const auto it = m_guidance_hope_policy.find(theme);
+    return it != m_guidance_hope_policy.cend() ? it->second : GuidanceHopePolicy {};
+}
+
 std::vector<int> asst::RoguelikeRecruitConfig::get_group_ids_of_oper(
     const std::string& theme,
     const std::string& oper_name) const noexcept
@@ -298,6 +305,24 @@ bool asst::RoguelikeRecruitConfig::parse(const json::value& json)
         }
     }
 
+    // custom v3: optional hope policy for StageGuidance any-role vouchers
+    // (see GuidanceHopePolicy); absent fields keep the policy off, and an
+    // unrecognised mode is treated as off so a typo can never enforce
+    if (auto opt = json.find<int>("guidance_hope_threshold")) {
+        m_guidance_hope_policy[theme].threshold = opt.value();
+    }
+    if (auto opt = json.find<std::string>("guidance_hope_mode")) {
+        const std::string mode = opt.value();
+        if (mode == "off" || mode == "shadow" || mode == "enforce") {
+            m_guidance_hope_policy[theme].mode = mode;
+        }
+        else {
+            LogWarn << __FUNCTION__ << "| Custom v3: unknown guidance_hope_mode \"" << mode
+                    << "\", treating the hope policy as off.";
+            m_guidance_hope_policy[theme].mode = "off";
+        }
+    }
+
     return true;
 }
 
@@ -309,4 +334,5 @@ void asst::RoguelikeRecruitConfig::clear(const std::string& theme)
     m_team_complete_condition.erase(theme);
     m_team_complete_require.erase(theme);
     m_guidance_voucher_order.erase(theme);
+    m_guidance_hope_policy.erase(theme);
 }

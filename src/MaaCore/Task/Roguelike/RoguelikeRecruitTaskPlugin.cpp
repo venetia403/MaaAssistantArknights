@@ -108,6 +108,27 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
     auto& squad = m_config->get_squad();
     auto difficulty = m_config->get_difficulty();
 
+    // custom v3: hope shadow reading on every recruit screen (guidance and
+    // normal), so a shadow run records the hope timeline around voucher use;
+    // in enforce mode m_hope_hold_active additionally suppresses new recruits
+    // below. read_hope is a no-op while the policy mode is off.
+    if (theme == RoguelikeTheme::JieGarden) {
+        const auto hope = read_hope(m_in_guidance ? "guidance_recruit" : "recruit", m_in_guidance);
+        const auto policy = RoguelikeRecruit.get_guidance_hope_policy(theme);
+        if (policy.mode != "off") {
+            LogInfo << __FUNCTION__ << "| Custom v3: hope shadow recruit: in_guidance=" << (m_in_guidance ? 1 : 0)
+                    << " hope=" << (hope ? hope->first : -1) << "/" << (hope ? hope->second : -1)
+                    << " last_voucher_any_role=" << (m_last_voucher_any_role ? 1 : 0)
+                    << " hope_at_voucher=" << m_hope_at_voucher
+                    << " would_suppress_new="
+                    << (m_in_guidance && m_last_voucher_any_role && policy.threshold >= 0 &&
+                                m_hope_at_voucher >= 0 && m_hope_at_voucher <= policy.threshold
+                            ? 1
+                            : 0)
+                    << " suppress_new=" << (m_hope_hold_active ? 1 : 0) << ".";
+        }
+    }
+
     if (theme == RoguelikeTheme::Sarkaz && mode == RoguelikeMode::Investment) {
         if (squad == "点刺成锭分队") {
             ProcessTask(*this, { "Sarkaz@RoguelikeRecruit-GiveUp" }).run();
@@ -431,6 +452,17 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                         }
                     }
                 }
+
+                // custom v3: hope hold (enforce mode only; m_hope_hold_active
+                // is never set in shadow mode). An any-role voucher spent at
+                // low hope was meant for a promotion, so unowned candidates
+                // must not consume it as a new recruit.
+                if (m_hope_hold_active && m_in_guidance && priority > 0) {
+                    LogInfo << __FUNCTION__
+                            << "| Custom v3: hope hold suppresses new recruit candidate: " << oper_info.name
+                            << " (priority " << priority << " -> 0).";
+                    priority = 0;
+                }
             }
 
             // 优先级为0，可能练度不够被忽略
@@ -502,8 +534,10 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
         const auto& oper_list = analyzer.get_result();
 
         // 可能有临时招募的精二的，不要白不要
+        // custom v3: under an active hope hold this fallback is a new recruit
+        // too, so it is suppressed together with the unowned branch above
         for (const auto& info : oper_list) {
-            if (info.elite != 2) {
+            if (info.elite != 2 || (m_hope_hold_active && m_in_guidance)) {
                 continue;
             }
             Log.trace(__FUNCTION__, "| Choose temporary recruitment elite 2:", info.name, info.elite, info.level);
@@ -521,6 +555,16 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
         //     return true;
         // }
 
+        if (m_hope_hold_active && m_in_guidance) {
+            // the promotion target the any-role voucher was spent for is not
+            // selectable (greyed out / absent); exit through the existing
+            // theme cascade without recruiting anyone new. This exit path is
+            // unverified in the field and must be watched on the first
+            // enforce run.
+            LogWarn << __FUNCTION__
+                    << "| Custom v3: hope hold: no promotion candidate selectable; "
+                       "leaving the guidance recruit screen without a new recruit.";
+        }
         Log.trace(__FUNCTION__, "| Did not choose oper");
         return true;
     }
@@ -599,6 +643,108 @@ asst::battle::Role asst::RoguelikeRecruitTaskPlugin::parse_voucher_role(const st
     return search(text);
 }
 
+std::optional<std::pair<int, int>>
+    asst::RoguelikeRecruitTaskPlugin::read_hope(const char* context, bool guidance_recruit_screen)
+{
+    const auto policy = RoguelikeRecruit.get_guidance_hope_policy(m_config->get_theme());
+    if (policy.mode == "off") {
+        return std::nullopt;
+    }
+    // the hope counter sits in two places: a compact top-right counter on the
+    // voucher / normal recruit screens, and a centred bar on the StageGuidance
+    // recruit screen (field screenshots 2026-12-08 prep: voucher screen
+    // ｢◀4 ◀18｣ around x 860-960, guidance recruit ｢◀10 ◀12｣ around x 645-755,
+    // both y 12-48 at 1280x720). The theme tasks carry the ROIs.
+    const std::string task_name = m_config->get_theme() +
+                                  (guidance_recruit_screen ? "@Roguelike@StageGuidanceHopeAnalyze"
+                                                           : "@Roguelike@HopeAnalyze");
+    if (Task.get(task_name) == nullptr) {
+        LogWarn << __FUNCTION__ << "| Custom v3: hope shadow: analyze task not found: " << task_name
+                << "; the deployed theme is too old for hope reading, failing open.";
+        return std::nullopt;
+    }
+
+    struct Token
+    {
+        int value;
+        int x;
+        size_t seq;
+        double score;
+    };
+
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        if (attempt > 0) {
+            sleep(500);
+        }
+        OCRer analyzer(ctrler()->get_image());
+        analyzer.set_task_info(task_name);
+        const auto results_opt = analyzer.analyze();
+        if (!results_opt) {
+            LogWarn << __FUNCTION__ << "| Custom v3: hope shadow: context=" << context
+                    << " attempt=" << attempt << " OCR found nothing in the hope ROI.";
+            continue;
+        }
+
+        std::vector<Token> tokens;
+        size_t seq = 0;
+        for (const auto& result : *results_opt) {
+            LogInfo << __FUNCTION__ << "| Custom v3: hope shadow raw: context=" << context
+                    << " attempt=" << attempt << " text=\"" << result.text << "\" score " << result.score
+                    << " rect [" << result.rect.x << "," << result.rect.y << "," << result.rect.width << ","
+                    << result.rect.height << "].";
+            if (result.score < 0.5) {
+                continue;
+            }
+            // extract digit runs; the ◀ separators may OCR as punctuation,
+            // spaces, or merge into a run (｢◀4｣ -> ｢44｣), which the
+            // current <= maximum sanity check below rejects instead of
+            // guessing. O/o counts as 0 only next to a real digit.
+            const std::string& text = result.text;
+            int value = -1;
+            for (size_t i = 0; i <= text.size(); ++i) {
+                int digit = -1;
+                if (i < text.size() && text[i] >= '0' && text[i] <= '9') {
+                    digit = text[i] - '0';
+                }
+                else if (
+                    i < text.size() && (text[i] == 'O' || text[i] == 'o') &&
+                    ((i > 0 && text[i - 1] >= '0' && text[i - 1] <= '9') ||
+                     (i + 1 < text.size() && text[i + 1] >= '0' && text[i + 1] <= '9'))) {
+                    digit = 0;
+                }
+                if (digit >= 0) {
+                    value = (value < 0 ? 0 : value) * 10 + digit;
+                }
+                else if (value >= 0) {
+                    tokens.push_back({ value, result.rect.x, seq++, result.score });
+                    value = -1;
+                }
+            }
+        }
+        std::ranges::sort(tokens, [](const Token& lhs, const Token& rhs) {
+            return lhs.x != rhs.x ? lhs.x < rhs.x : lhs.seq < rhs.seq;
+        });
+
+        std::optional<std::pair<int, int>> reading;
+        if (tokens.size() == 2 && tokens[0].value <= tokens[1].value && tokens[1].value >= 1 &&
+            tokens[1].value <= 99) {
+            reading = std::pair { tokens[0].value, tokens[1].value };
+        }
+        else if (tokens.size() == 1 && tokens[0].value <= 99) {
+            reading = std::pair { tokens[0].value, -1 };
+        }
+        if (reading) {
+            LogInfo << __FUNCTION__ << "| Custom v3: hope shadow: context=" << context << " mode=" << policy.mode
+                    << " threshold=" << policy.threshold << " hope=" << reading->first << "/" << reading->second
+                    << " low=" << (policy.threshold >= 0 && reading->first <= policy.threshold ? 1 : 0) << ".";
+            return reading;
+        }
+        LogWarn << __FUNCTION__ << "| Custom v3: hope shadow: context=" << context << " attempt=" << attempt
+                << " read rejected (tokens=" << tokens.size() << "); treating as unreadable, failing open.";
+    }
+    return std::nullopt;
+}
+
 bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
 {
     LogTraceFunction;
@@ -619,18 +765,79 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
         return false;
     }
 
+    // custom v3: hope shadow reading on the voucher screen, before any card
+    // is spent; unreadable hope fails open to the current behaviour
+    const auto policy = RoguelikeRecruit.get_guidance_hope_policy(theme);
+    const auto hope = read_hope("voucher", false);
+    const bool hope_low = hope && policy.threshold >= 0 && hope->first <= policy.threshold;
+    const bool hope_enforce = policy.mode == "enforce";
+
+    // custom v3: voucher kind classification for the hope policy. Only the
+    // bare ｢招集券｣ (no profession bracket, no prefix) is the any-role
+    // voucher the policy preserves. Named forms whose exact role coverage is
+    // unconfirmed (｢エリート援護招集券｣, ｢上級招集券｣, ...) stay
+    // UnknownNamed: never treated as any-role, and shadow logs record their
+    // exact texts so the table can be extended from field samples.
+    enum class VoucherKind
+    {
+        AnyRole,
+        SingleRole,
+        MultiRole,
+        UnknownNamed,
+    };
     struct VoucherCard
     {
         Rect rect;
         battle::Role role = battle::Role::Unknown;
+        std::vector<battle::Role> roles;
+        VoucherKind kind = VoucherKind::UnknownNamed;
         std::string text;
     };
+    auto classify_voucher = [this](const std::string& text, VoucherCard& card) {
+        const size_t begin = text.find_first_not_of(' ');
+        const size_t end = text.find_last_not_of(' ');
+        const std::string trimmed = begin == std::string::npos ? "" : text.substr(begin, end - begin + 1);
+        if (trimmed == "招集券") {
+            card.kind = VoucherKind::AnyRole;
+        }
+        else if (text.find("要塞協議招集券") != std::string::npos) {
+            // field record (v31_guidance_design.md): tank / support voucher
+            card.kind = VoucherKind::MultiRole;
+            card.roles = { battle::Role::Tank, battle::Role::Support };
+        }
+        else if (const battle::Role role = parse_voucher_role(text); role != battle::Role::Unknown) {
+            card.kind = VoucherKind::SingleRole;
+            card.role = role;
+            card.roles = { role };
+        }
+        else {
+            card.kind = VoucherKind::UnknownNamed;
+        }
+    };
+    auto kind_name = [](VoucherKind kind) {
+        switch (kind) {
+        case VoucherKind::AnyRole:
+            return "any_role";
+        case VoucherKind::SingleRole:
+            return "single_role";
+        case VoucherKind::MultiRole:
+            return "multi_role";
+        case VoucherKind::UnknownNamed:
+            return "unknown_named";
+        }
+        return "unknown_named";
+    };
+
     std::vector<VoucherCard> cards;
     for (const auto& result : *results_opt) {
         if (result.text.find("招集券") == std::string::npos) {
             continue;
         }
-        cards.emplace_back(result.rect, parse_voucher_role(result.text), result.text);
+        VoucherCard card;
+        card.rect = result.rect;
+        card.text = result.text;
+        classify_voucher(result.text, card);
+        cards.emplace_back(std::move(card));
     }
     if (cards.empty()) {
         LogInfo << __FUNCTION__ << "| Custom v3: no voucher cards on screen, nothing to click.";
@@ -638,18 +845,57 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
     }
     for (const auto& card : cards) {
         LogInfo << __FUNCTION__ << "| Custom v3: voucher card: " << card.text
-                << " (role " << static_cast<int>(card.role) << ")";
+                << " (role " << static_cast<int>(card.role) << ", kind " << kind_name(card.kind) << ")";
     }
 
-    // legacy behaviour, kept as the fallback for every case the order does not cover:
-    // click the top-left card
-    auto click_top_left = [this, &cards]() {
-        const auto& card = *std::ranges::min_element(cards, [](const VoucherCard& lhs, const VoucherCard& rhs) {
-            return lhs.rect.y != rhs.rect.y ? lhs.rect.y < rhs.rect.y : lhs.rect.x < rhs.rect.x;
-        });
-        LogInfo << __FUNCTION__ << "| Custom v3: guidance voucher fallback, click top-left card: " << card.text;
+    // custom v3: every card click goes through here so the hope state for the
+    // following recruit screen is recorded in all modes; the hold flag that
+    // suppresses new recruits is only ever set in enforce mode at low hope
+    auto click_card = [this, &hope, hope_low, hope_enforce, &kind_name](const VoucherCard& card, const char* why) {
+        m_last_voucher_any_role = card.kind == VoucherKind::AnyRole;
+        m_hope_at_voucher = hope ? hope->first : -1;
+        m_hope_hold_active = hope_enforce && hope_low && m_last_voucher_any_role;
+        LogInfo << __FUNCTION__ << "| Custom v3: hope shadow voucher decision=" << why
+                << " hope=" << m_hope_at_voucher << " low=" << (hope_low ? 1 : 0)
+                << " card=\"" << card.text << "\" kind=" << kind_name(card.kind) << ".";
         ctrler()->click(card.rect);
         return true;
+    };
+    // custom v3: carry the any-role voucher over by leaving StageGuidance
+    // without spending it. (1170,592) is the field-proven ｢離れる｣ tap; the
+    // theme's StageGuidanceSelectVoucher next must include
+    // StageGuidanceExitConfirm so the exit-confirm screen is handled.
+    auto leave_guidance = [this, &hope, hope_low]() {
+        m_last_voucher_any_role = false;
+        m_hope_at_voucher = hope ? hope->first : -1;
+        m_hope_hold_active = false;
+        LogInfo << __FUNCTION__ << "| Custom v3: hope shadow voucher decision=hold_any_leave"
+                << " hope=" << m_hope_at_voucher << " low=" << (hope_low ? 1 : 0)
+                << "; leaving StageGuidance with the any-role voucher unspent.";
+        ctrler()->click(Rect(1170, 592, 1, 1));
+        return true;
+    };
+
+    // legacy behaviour, kept as the fallback for every case the order does not cover:
+    // click the top-left card. In enforce mode at low hope the fallback must
+    // not spend an any-role voucher, so it restricts itself to other cards
+    // and leaves instead when only any-role cards remain.
+    auto click_top_left = [this, &cards, &click_card, &leave_guidance, hope_enforce, hope_low]() {
+        const VoucherCard* best = nullptr;
+        for (const auto& card : cards) {
+            if (hope_enforce && hope_low && card.kind == VoucherKind::AnyRole) {
+                continue;
+            }
+            if (best == nullptr || card.rect.y < best->rect.y ||
+                (card.rect.y == best->rect.y && card.rect.x < best->rect.x)) {
+                best = &card;
+            }
+        }
+        if (best == nullptr) {
+            return leave_guidance();
+        }
+        LogInfo << __FUNCTION__ << "| Custom v3: guidance voucher fallback, click top-left card: " << best->text;
+        return click_card(*best, "fallback_top_left");
     };
 
     const auto& order = RoguelikeRecruit.get_guidance_voucher_order(theme);
@@ -666,6 +912,15 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
     const auto& team_opers = m_config->status().opers;
     std::unordered_map<battle::Role, size_t> role_rank;
     std::unordered_map<battle::Role, std::string> role_target;
+    // custom v3: ordered promotion targets (tier 0) for the hope policy,
+    // in spending order
+    struct PromotionTarget
+    {
+        size_t rank;
+        std::string name;
+        battle::Role role;
+    };
+    std::vector<PromotionTarget> promotion_targets;
     for (size_t i = 0; i != order.size(); ++i) {
         const std::string& oper_name = order[i];
         size_t tier = 1;
@@ -681,11 +936,111 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
             continue;
         }
         const size_t rank = tier * order.size() + i;
+        if (tier == 0) {
+            promotion_targets.push_back({ rank, oper_name, role });
+        }
         if (const auto rank_it = role_rank.find(role); rank_it != role_rank.cend() && rank_it->second <= rank) {
             continue;
         }
         role_rank[role] = rank;
         role_target[role] = oper_name;
+    }
+    std::ranges::sort(promotion_targets, [](const PromotionTarget& lhs, const PromotionTarget& rhs) {
+        return lhs.rank < rhs.rank;
+    });
+
+    // custom v3: hope policy decision at low hope, computed in shadow mode
+    // for logging and executed only in enforce mode. Preference order:
+    // non-any card for a promotion > any-role card for a promotion >
+    // non-any card for a new recruit > leave with the any-role voucher
+    // carried over. Above the threshold, or when hope is unreadable, the
+    // current order logic below runs unchanged.
+    if (policy.mode != "off") {
+        auto serves = [](const VoucherCard& card, battle::Role role) {
+            return card.kind == VoucherKind::AnyRole ||
+                   std::ranges::find(card.roles, role) != card.roles.cend();
+        };
+        auto top_left_of = [](const std::vector<const VoucherCard*>& pool) -> const VoucherCard* {
+            const VoucherCard* best = nullptr;
+            for (const VoucherCard* card : pool) {
+                if (best == nullptr || card->rect.y < best->rect.y ||
+                    (card->rect.y == best->rect.y && card->rect.x < best->rect.x)) {
+                    best = card;
+                }
+            }
+            return best;
+        };
+
+        const VoucherCard* planned = nullptr;
+        const char* planned_why = "hold_any_leave";
+        if (hope_low) {
+            for (const auto& target : promotion_targets) {
+                std::vector<const VoucherCard*> pool;
+                for (const auto& card : cards) {
+                    if (card.kind != VoucherKind::AnyRole && serves(card, target.role)) {
+                        pool.push_back(&card);
+                    }
+                }
+                if (planned = top_left_of(pool); planned != nullptr) {
+                    planned_why = "use_nonany_for_promotion";
+                    break;
+                }
+            }
+            if (planned == nullptr && !promotion_targets.empty()) {
+                std::vector<const VoucherCard*> pool;
+                for (const auto& card : cards) {
+                    if (card.kind == VoucherKind::AnyRole) {
+                        pool.push_back(&card);
+                    }
+                }
+                if (planned = top_left_of(pool); planned != nullptr) {
+                    planned_why = "use_any_for_promotion";
+                }
+            }
+            if (planned == nullptr) {
+                size_t planned_rank = std::numeric_limits<size_t>::max();
+                for (const auto& card : cards) {
+                    if (card.kind == VoucherKind::AnyRole) {
+                        continue;
+                    }
+                    for (const battle::Role role : card.roles) {
+                        const auto rank_it = role_rank.find(role);
+                        if (rank_it != role_rank.cend() && rank_it->second < planned_rank) {
+                            planned = &card;
+                            planned_rank = rank_it->second;
+                            planned_why = "use_nonany_for_new";
+                        }
+                    }
+                }
+            }
+            if (planned == nullptr) {
+                std::vector<const VoucherCard*> pool;
+                for (const auto& card : cards) {
+                    if (card.kind != VoucherKind::AnyRole) {
+                        pool.push_back(&card);
+                    }
+                }
+                if (planned = top_left_of(pool); planned != nullptr) {
+                    planned_why = "use_nonany_fallback";
+                }
+            }
+        }
+
+        LogInfo << __FUNCTION__ << "| Custom v3: hope shadow voucher plan: mode=" << policy.mode
+                << " hope=" << (hope ? hope->first : -1) << "/" << (hope ? hope->second : -1)
+                << " threshold=" << policy.threshold << " low=" << (hope_low ? 1 : 0)
+                << " promotion_targets=" << promotion_targets.size()
+                << " would_decide="
+                << (hope_low ? planned_why : (hope ? "above_threshold_current" : "hope_unreadable_current"))
+                << (planned != nullptr ? " planned_card=\"" : "") << (planned != nullptr ? planned->text : "")
+                << (planned != nullptr ? "\"" : "") << ".";
+
+        if (hope_enforce && hope_low) {
+            if (planned == nullptr) {
+                return leave_guidance();
+            }
+            return click_card(*planned, planned_why);
+        }
     }
 
     const VoucherCard* best_card = nullptr;
@@ -710,8 +1065,7 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
 
     LogInfo << __FUNCTION__ << "| Custom v3: guidance voucher order picks " << role_target.at(best_card->role)
             << " next; click card: " << best_card->text;
-    ctrler()->click(best_card->rect);
-    return true;
+    return click_card(*best_card, "order_current");
 }
 
 void asst::RoguelikeRecruitTaskPlugin::reset_in_run_variables()
@@ -720,6 +1074,9 @@ void asst::RoguelikeRecruitTaskPlugin::reset_in_run_variables()
     m_reserve_count = 0;
     m_in_guidance = false;
     m_select_voucher = false;
+    m_last_voucher_any_role = false;
+    m_hope_at_voucher = -1;
+    m_hope_hold_active = false;
     m_starts_complete = false;
     m_team_complete = false;
     m_config->reset_start_oper_index();

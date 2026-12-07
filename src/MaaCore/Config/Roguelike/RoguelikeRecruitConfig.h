@@ -94,6 +94,20 @@ public:
     // (operator names, highest first); empty when the theme config does not define it
     const std::vector<std::string>& get_guidance_voucher_order(const std::string& theme) const noexcept;
 
+    // custom v3: hope policy for StageGuidance any-role vouchers. mode is
+    // ｢off｣ (default, no hope reading at all), ｢shadow｣ (read hope and log the
+    // would-be decision, never change behaviour) or ｢enforce｣ (at hope <=
+    // threshold, do not spend an any-role voucher on a new recruit; promotion
+    // use stays allowed and the voucher is carried over otherwise). Switching
+    // shadow -> enforce is a recruitment JSON edit only, no recompile.
+    struct GuidanceHopePolicy
+    {
+        int threshold = -1;
+        std::string mode = "off";
+    };
+
+    GuidanceHopePolicy get_guidance_hope_policy(const std::string& theme) const noexcept;
+
 protected:
     virtual bool parse(const json::value& json) override;
 
@@ -108,6 +122,7 @@ protected:
     std::unordered_map<std::string, std::vector<RecruitPriorityOffset>> m_team_complete_condition; // <theme, offsets>
     std::unordered_map<std::string, int> m_team_complete_require; // <theme, require> 阵容完备所需干员总数
     std::unordered_map<std::string, std::vector<std::string>> m_guidance_voucher_order; // <theme, opers> custom v3
+    std::unordered_map<std::string, GuidanceHopePolicy> m_guidance_hope_policy;          // <theme, policy> custom v3
 };
 
 inline static auto& RoguelikeRecruit = RoguelikeRecruitConfig::get_instance();
