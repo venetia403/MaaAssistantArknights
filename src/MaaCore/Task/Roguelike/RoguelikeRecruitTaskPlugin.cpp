@@ -344,9 +344,16 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                     if (oper_info.elite < 2) { // 若未精二，则晋升无意义
                         priority = 0;
                     }
+                    // already elite 2 in the team: re-selecting only burns the voucher
+                    // (observed 2026-12-07, guidance re-picked the elite 2 core and the
+                    // confirm button text matched nothing, stalling the chain)
+                    if (char_opt->second.elite >= 2) {
+                        priority = 0;
+                    }
                     // oligarchy policy (2026-12-07): inside StageGuidance, promoting an
-                    // ordered operator beats recruiting a new carry of the same profession
-                    if (priority > 0 && m_in_guidance) {
+                    // ordered elite 1 operator beats recruiting a new carry of the
+                    // same profession
+                    if (priority > 0 && m_in_guidance && char_opt->second.elite == 1) {
                         const auto& order = RoguelikeRecruit.get_guidance_voucher_order(m_config->get_theme());
                         if (std::ranges::find(order, oper_info.name) != order.cend()) {
                             priority += 5'000;
