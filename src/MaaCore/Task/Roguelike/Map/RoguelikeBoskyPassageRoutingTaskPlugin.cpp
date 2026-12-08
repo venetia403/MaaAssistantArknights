@@ -11,6 +11,7 @@
 #include "Utils/Logger.hpp"
 #include "Vision/Matcher.h"
 #include "Vision/MultiMatcher.h"
+#include "Vision/OCRer.h"
 
 bool asst::RoguelikeBoskyPassageRoutingTaskPlugin::load_params([[maybe_unused]] const json::value& params)
 {
@@ -42,6 +43,9 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::reset_in_run_variables()
     // custom v3: restart the BoskyPassage entry count for the new run
     m_bosky_entry_count = 0;
     m_in_bosky_passage = false;
+    m_vertical_budget = 0;
+    m_vertical_total = 0;
+    m_vertical_check_pending = false;
 }
 
 bool asst::RoguelikeBoskyPassageRoutingTaskPlugin::verify(const AsstMsg msg, const json::value& details) const
@@ -71,10 +75,26 @@ bool asst::RoguelikeBoskyPassageRoutingTaskPlugin::verify(const AsstMsg msg, con
                         << " for this visit.";
             }
         }
+        else if (task_view.ends_with("Roguelike@ConfirmToLeaveBoskyPassage")) {
+            // custom v3: leaving the BoskyPassage arms the vertical movement budget; the
+            // marker task in Stages_default spends it before guidance is reached.
+            if (m_in_bosky_passage) {
+                m_in_bosky_passage = false;
+                m_vertical_budget = VerticalMovesPerBoskyExit;
+                LogInfo << __FUNCTION__ << "| Custom v3: vertical movement budget armed: " << m_vertical_budget
+                        << " moves (run total so far " << m_vertical_total << ").";
+            }
+        }
         else if (
             task_view.ends_with("Roguelike@NextLevel") || task_view.ends_with("Roguelike@StageGuidanceEnter") ||
             task_view.ends_with("Roguelike@StartExplore")) {
             m_in_bosky_passage = false;
+            if (!task_view.ends_with("Roguelike@StageGuidanceEnter")) {
+                // a new floor (or a new run) starts with tickets unspent until the next
+                // BoskyPassage visit earns more; guidance keeps the budget so a vertical
+                // battle can still be taken after recruiting if one remains
+                m_vertical_budget = 0;
+            }
         }
         return false;
     }
@@ -95,12 +115,25 @@ bool asst::RoguelikeBoskyPassageRoutingTaskPlugin::verify(const AsstMsg msg, con
         return true;
     }
 
+    // custom v3: outer-map vertical movement marker (JieGarden only; the task exists only in
+    // the JieGarden theme override, so other themes never reach this)
+    if (task_name == m_config->get_theme() + "@Roguelike@StageVerticalMoveCheck") {
+        m_vertical_check_pending = true;
+        return true;
+    }
+
     return false;
 }
 
 bool asst::RoguelikeBoskyPassageRoutingTaskPlugin::_run()
 {
     LogTraceFunction;
+
+    if (m_vertical_check_pending) {
+        m_vertical_check_pending = false;
+        vertical_move_check();
+        return true;
+    }
 
     Log.info(__FUNCTION__, "| Running with bosky_routing_strategy:", static_cast<int>(m_bosky_routing_strategy));
 
@@ -260,6 +293,9 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::bosky_decide_and_click(
         Log.info(__FUNCTION__, "| no open unvisited nodes available");
         // custom v3: this decision leaves the BoskyPassage, so the current visit is over
         m_in_bosky_passage = false;
+        m_vertical_budget = VerticalMovesPerBoskyExit;
+        LogInfo << __FUNCTION__ << "| Custom v3: vertical movement budget armed: " << m_vertical_budget
+                << " moves (run total so far " << m_vertical_total << ").";
         Task.set_task_base("RoguelikeRoutingAction", "JieGarden@RoguelikeRoutingAction-LeaveBoskyPassage");
         return;
     }
@@ -333,4 +369,177 @@ std::vector<asst::RoguelikeNodeType>
 
     Log.info(__FUNCTION__, "| Loaded", priority_order.size(), "node types from priority config");
     return priority_order;
+}
+
+// custom v3: vertical movement on the outer map (user decision 2026-12-09, policy from the
+// recorded manual play of 2026-12-08). Nodes reachable only by a vertical move are drawn green
+// with a ticket badge (x3) regardless of their type, so the HSV stage tasks never select a
+// vertical battle / BoskyPassage / guidance node. This check runs from the
+// StageVerticalMoveCheck marker at the head of Stages_default, but only spends when the budget
+// armed by leaving the BoskyPassage is available: tickets are earned inside first, then up to
+// two moves are spent in a batch before guidance, on extra battle nodes first and then on
+// BoskyPassage re-entry nodes (the entrance node itself, or the safe house whose option
+// re-enters). Encounter nodes are the last resort. Guidance / trader / other nodes are never
+// bought. The destination label under the badge classifies the node; the confirmation dialog
+// (when it appears immediately) reports the remaining ticket count, and a remaining count
+// below the cost cancels the move instead of confirming it.
+void asst::RoguelikeBoskyPassageRoutingTaskPlugin::vertical_move_check()
+{
+    LogTraceFunction;
+
+    const std::string& theme = m_config->get_theme();
+    const std::string no_move_task = theme + "@Roguelike@Stages_default_afterVerticalCheck";
+
+    if (m_vertical_budget <= 0 || m_vertical_total >= VerticalMovesPerRunCap) {
+        Task.set_task_base("RoguelikeRoutingAction", no_move_task);
+        return;
+    }
+
+    const std::string analyze_task_name = theme + "@Roguelike@StageVerticalMoveAnalyze";
+    if (Task.get(analyze_task_name) == nullptr) {
+        LogError << __FUNCTION__ << "| Custom v3: analyze task not found: " << analyze_task_name
+                 << "; the deployed theme is too old for vertical movement.";
+        m_vertical_budget = 0;
+        Task.set_task_base("RoguelikeRoutingAction", no_move_task);
+        return;
+    }
+
+    OCRer analyzer(ctrler()->get_image());
+    analyzer.set_task_info(analyze_task_name);
+    const auto results_opt = analyzer.analyze();
+    if (!results_opt) {
+        LogWarn << __FUNCTION__ << "| Custom v3: vertical move map OCR found nothing; skipping this check.";
+        Task.set_task_base("RoguelikeRoutingAction", no_move_task);
+        return;
+    }
+
+    struct Candidate
+    {
+        int priority = 99;
+        std::string kind;
+        std::string label;
+        Point click;
+    };
+
+    // destination label -> (priority, kind); battle nodes add supply, re-entry nodes earn more
+    // tickets, encounters are a last resort. Anything else is not bought.
+    const std::vector<std::tuple<std::string, int, std::string>> label_table = {
+        { "緊急作戦", 1, "emergency" },
+        { "紧急作战", 1, "emergency" },
+        { "作戦", 2, "combat" },
+        { "作战", 2, "combat" },
+        { "異境の入口", 3, "bosky_reentry" },
+        { "思维边界", 3, "bosky_reentry" },
+        { "安全な片隅", 4, "safehouse_reentry" },
+        { "安全的角落", 4, "safehouse_reentry" },
+        { "思わぬ遭遇", 5, "encounter" },
+        { "不期而遇", 5, "encounter" },
+    };
+
+    std::optional<Candidate> best;
+    for (const auto& badge : *results_opt) {
+        // the badge is a small pill reading x3 next to a ticket icon; OCR may keep the
+        // multiplication sign, turn it into x, or drop it and keep only the digit
+        const std::string& text = badge.text;
+        const bool is_badge = (text.find("×3") != std::string::npos || text.find("x3") != std::string::npos ||
+                               text.find("X3") != std::string::npos) &&
+                              badge.rect.width <= 90 && badge.score >= 0.5;
+        if (!is_badge) {
+            continue;
+        }
+        // the destination label sits below the node, which sits below-left of the badge
+        const int badge_cx = badge.rect.x + badge.rect.width / 2;
+        const int badge_cy = badge.rect.y + badge.rect.height / 2;
+        std::optional<Candidate> candidate;
+        for (const auto& label : *results_opt) {
+            const int label_cx = label.rect.x + label.rect.width / 2;
+            const int label_cy = label.rect.y + label.rect.height / 2;
+            if (label_cy < badge_cy + 30 || label_cy > badge_cy + 130 || label_cx < badge_cx - 190 ||
+                label_cx > badge_cx + 90) {
+                continue;
+            }
+            for (const auto& [needle, priority, kind] : label_table) {
+                if (label.text.find(needle) == std::string::npos) {
+                    continue;
+                }
+                if (!candidate || priority < candidate->priority) {
+                    candidate = Candidate { priority, kind, label.text, Point(badge_cx - 40, badge_cy + 35) };
+                }
+                break;
+            }
+        }
+        if (candidate) {
+            LogInfo << __FUNCTION__ << "| Custom v3: vertical candidate kind=" << candidate->kind << " label=\""
+                    << candidate->label << "\" badge rect [" << badge.rect.x << ", " << badge.rect.y << ", "
+                    << badge.rect.width << ", " << badge.rect.height << "] click (" << candidate->click.x << ", "
+                    << candidate->click.y << ").";
+            if (!best || candidate->priority < best->priority) {
+                best = candidate;
+            }
+        }
+        else {
+            LogInfo << __FUNCTION__ << "| Custom v3: vertical badge at [" << badge.rect.x << ", " << badge.rect.y
+                    << "] has no buyable destination label; not buying.";
+        }
+    }
+
+    if (!best) {
+        LogInfo << __FUNCTION__ << "| Custom v3: vertical budget " << m_vertical_budget
+                << " available but no buyable vertical node on this screen; continuing normally.";
+        Task.set_task_base("RoguelikeRoutingAction", no_move_task);
+        return;
+    }
+
+    ctrler()->click(best->click);
+    sleep(900);
+
+    // Some destinations open the confirmation dialog on the node tap itself, others only after
+    // the enter button (handled by the StageVerticalMoveEnter chain). When the dialog is
+    // already up, read the remaining ticket count from it and refuse a move that cannot be
+    // paid for; the dialog text is also logged by the chain for the audit trail.
+    int remaining = -1;
+    const std::string dialog_task_name = theme + "@Roguelike@StageVerticalMoveDialogAnalyze";
+    if (Task.get(dialog_task_name) != nullptr) {
+        OCRer dialog_analyzer(ctrler()->get_image());
+        dialog_analyzer.set_task_info(dialog_task_name);
+        if (const auto dialog_opt = dialog_analyzer.analyze()) {
+            for (const auto& line : *dialog_opt) {
+                LogInfo << __FUNCTION__ << "| Custom v3: vertical dialog OCR text=\"" << line.text << "\".";
+                const size_t pos = line.text.find("残り");
+                if (pos == std::string::npos) {
+                    continue;
+                }
+                int value = -1;
+                for (size_t i = pos + std::string("残り").size(); i < line.text.size(); ++i) {
+                    if (line.text[i] >= '0' && line.text[i] <= '9') {
+                        value = (value < 0 ? 0 : value) * 10 + (line.text[i] - '0');
+                    }
+                    else if (value >= 0) {
+                        break;
+                    }
+                }
+                if (value >= 0) {
+                    remaining = value;
+                }
+            }
+        }
+    }
+
+    if (remaining >= 0 && remaining < VerticalMoveTicketCost) {
+        LogWarn << __FUNCTION__ << "| Custom v3: vertical move refused, remaining tickets " << remaining
+                << " below cost " << VerticalMoveTicketCost << "; cancelling the dialog.";
+        // cancel button of the confirmation dialog (left half), measured from recorded play
+        ctrler()->click(Point(284, 484));
+        sleep(600);
+        m_vertical_budget = 0;
+        Task.set_task_base("RoguelikeRoutingAction", no_move_task);
+        return;
+    }
+
+    --m_vertical_budget;
+    ++m_vertical_total;
+    LogInfo << __FUNCTION__ << "| Custom v3: vertical move #" << m_vertical_total << " kind=" << best->kind
+            << " label=\"" << best->label << "\" remaining_before=" << remaining << " budget_left=" << m_vertical_budget
+            << ".";
+    Task.set_task_base("RoguelikeRoutingAction", theme + "@Roguelike@StageVerticalMoveEnter");
 }

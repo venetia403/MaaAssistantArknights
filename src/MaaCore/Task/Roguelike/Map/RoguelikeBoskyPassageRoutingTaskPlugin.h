@@ -26,7 +26,10 @@ protected:
 
 private:
     void bosky_update_map(); // 从当前截图识别所有可见节点并更新/创建
-    void bosky_decide_and_click(const std::vector<RoguelikeNodeType>& priority_order);      // 策略，可指定优先级策略
+    void bosky_decide_and_click(const std::vector<RoguelikeNodeType>& priority_order); // 策略，可指定优先级策略
+    // custom v3: vertical movement (sightseeing ticket) check on the outer map, run from the
+    // StageVerticalMoveCheck marker task in Stages_default. See the .cpp for the policy.
+    void vertical_move_check();
     std::vector<RoguelikeNodeType> get_bosky_passage_priority(const std::string& strategy); // 从配置文件读取优先级
 
     inline static std::function<std::string(RoguelikeNodeType)> type2name = &RoguelikeMapConfig::type2name;
@@ -42,6 +45,18 @@ private:
     static constexpr int DisasterMinEntryCount = 3;
     mutable int m_bosky_entry_count = 0;
     mutable bool m_in_bosky_passage = false;
+
+    // custom v3: vertical movement budget. Armed with two moves when a BoskyPassage visit is
+    // left (tickets are earned inside, then spent in a batch on the outer map before guidance:
+    // extra battle nodes first, then BoskyPassage re-entry nodes), capped per run so a
+    // re-entry loop cannot spend the whole run moving. User decision 2026-12-09, from the
+    // recorded manual play of 2026-12-08.
+    static constexpr int VerticalMovesPerBoskyExit = 2;
+    static constexpr int VerticalMovesPerRunCap = 6;
+    static constexpr int VerticalMoveTicketCost = 3;
+    mutable int m_vertical_budget = 0;
+    mutable int m_vertical_total = 0;
+    mutable bool m_vertical_check_pending = false;
 
     // 界园树洞地图使用单例模式，通过 RoguelikeBoskyPassageMap::get_instance() 访问
 };
