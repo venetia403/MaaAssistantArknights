@@ -373,10 +373,13 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                     }
                     // oligarchy policy (2026-12-07): inside StageGuidance, promoting an
                     // ordered elite 1 operator beats recruiting a new carry of the
-                    // same profession
+                    // same profession. Extended 2026-12-08: owned elite 1 operators
+                    // from the high recruit-priority band (1885+) get the same boost
+                    // even when they are not on the order list.
                     if (priority > 0 && m_in_guidance && char_opt->second.elite == 1) {
                         const auto& order = RoguelikeRecruit.get_guidance_voucher_order(m_config->get_theme());
-                        if (std::ranges::find(order, oper_info.name) != order.cend()) {
+                        if (std::ranges::find(order, oper_info.name) != order.cend() ||
+                            recruit_info.recruit_priority >= 1'885) {
                             priority += 5'000;
                             LogInfo << __FUNCTION__
                                     << "| Custom v3: guidance promotion boost for ordered operator: "
@@ -944,168 +947,192 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
         return click_top_left();
     }
 
-    // oligarchy policy (2026-12-07): promoting an ordered operator already in the team
-    // at elite 1 (core first, then carries in order) outranks recruiting a new carry.
-    // rank of a profession = tier * order.size() + position of its highest ordered
-    // operator, where tier 0 is a promotable owned operator and tier 1 is an operator
-    // not in the team yet; professions without either take no part in the ordering
+    // custom v3 (2026-12-08, user policy): profession-first voucher spending.
+    // Support / Sniper / Caster / Special are the absolute priority classes
+    // (core and carries live there); Pioneer / Warrior / Medic / Tank cards
+    // are spent only after them, except that a non-priority card serving a
+    // promotion still beats generic fallback spending. Any-role cards are
+    // preserved while a single/multi-role card can substitute, and are spent
+    // on a promotion no other card can serve; any-role new recruits require
+    // hope above the threshold (enforce mode). Named vouchers of unconfirmed
+    // coverage stay UnknownNamed and are never treated as any-role.
+    auto is_priority_role = [](battle::Role role) {
+        return role == battle::Role::Support || role == battle::Role::Sniper || role == battle::Role::Caster ||
+               role == battle::Role::Special;
+    };
     const auto& team_opers = m_config->status().opers;
-    std::unordered_map<battle::Role, size_t> role_rank;
-    std::unordered_map<battle::Role, std::string> role_target;
-    // custom v3: ordered promotion targets (tier 0) for the hope policy,
-    // in spending order
-    struct PromotionTarget
+    struct VoucherTarget
     {
-        size_t rank;
+        int score;
         std::string name;
         battle::Role role;
     };
-    std::vector<PromotionTarget> promotion_targets;
+    std::vector<VoucherTarget> promotion_targets;
+    std::vector<VoucherTarget> new_targets;
+    auto target_score = [&is_priority_role](battle::Role role, size_t order_index, bool ordered, int recruit_priority) {
+        int score = is_priority_role(role) ? 0 : 10'000;
+        score += ordered ? static_cast<int>(order_index) * 10 : 500 - std::max(0, recruit_priority - 1'885);
+        return score;
+    };
     for (size_t i = 0; i != order.size(); ++i) {
         const std::string& oper_name = order[i];
-        size_t tier = 1;
-        if (const auto team_it = team_opers.find(oper_name); team_it != team_opers.cend()) {
-            if (team_it->second.elite != 1) {
-                continue;
-            }
-            tier = 0;
-        }
-        // parse() never fills RoguelikeOperInfo::role, so take the role from BattleData
         const battle::Role role = BattleData.get_first_role(oper_name);
         if (role == battle::Role::Unknown) {
             continue;
         }
-        const size_t rank = tier * order.size() + i;
-        if (tier == 0) {
-            promotion_targets.push_back({ rank, oper_name, role });
+        const int recruit_priority = RoguelikeRecruit.get_oper_info(theme, oper_name).recruit_priority;
+        int score = target_score(role, i, true, recruit_priority);
+        if (i == 0) {
+            score -= 10'000; // the core operator is always first
         }
-        if (const auto rank_it = role_rank.find(role); rank_it != role_rank.cend() && rank_it->second <= rank) {
+        if (const auto team_it = team_opers.find(oper_name); team_it != team_opers.cend()) {
+            if (team_it->second.elite == 1) {
+                promotion_targets.push_back({ score, oper_name, role });
+            }
+        }
+        else {
+            new_targets.push_back({ score, oper_name, role });
+        }
+    }
+    // promotion targets also include owned elite 1 operators from the high
+    // recruit-priority band (1885+) even when they are not on the order list,
+    // so a carry recruited earlier is not stranded at elite 1
+    for (const auto& [oper_name, oper_status] : team_opers) {
+        if (oper_status.elite != 1 || std::ranges::find(order, oper_name) != order.cend()) {
             continue;
         }
-        role_rank[role] = rank;
-        role_target[role] = oper_name;
-    }
-    std::ranges::sort(promotion_targets, [](const PromotionTarget& lhs, const PromotionTarget& rhs) {
-        return lhs.rank < rhs.rank;
-    });
-
-    // custom v3: hope policy decision at low hope, computed in shadow mode
-    // for logging and executed only in enforce mode. Preference order:
-    // non-any card for a promotion > any-role card for a promotion >
-    // non-any card for a new recruit > leave with the any-role voucher
-    // carried over. Above the threshold, or when hope is unreadable, the
-    // current order logic below runs unchanged.
-    if (policy.mode != "off") {
-        auto serves = [](const VoucherCard& card, battle::Role role) {
-            return card.kind == VoucherKind::AnyRole ||
-                   std::ranges::find(card.roles, role) != card.roles.cend();
-        };
-        auto top_left_of = [](const std::vector<const VoucherCard*>& pool) -> const VoucherCard* {
-            const VoucherCard* best = nullptr;
-            for (const VoucherCard* card : pool) {
-                if (best == nullptr || card->rect.y < best->rect.y ||
-                    (card->rect.y == best->rect.y && card->rect.x < best->rect.x)) {
-                    best = card;
-                }
-            }
-            return best;
-        };
-
-        const VoucherCard* planned = nullptr;
-        const char* planned_why = "hold_any_leave";
-        if (hope_low) {
-            for (const auto& target : promotion_targets) {
-                std::vector<const VoucherCard*> pool;
-                for (const auto& card : cards) {
-                    if (card.kind != VoucherKind::AnyRole && serves(card, target.role)) {
-                        pool.push_back(&card);
-                    }
-                }
-                if (planned = top_left_of(pool); planned != nullptr) {
-                    planned_why = "use_nonany_for_promotion";
-                    break;
-                }
-            }
-            if (planned == nullptr && !promotion_targets.empty()) {
-                std::vector<const VoucherCard*> pool;
-                for (const auto& card : cards) {
-                    if (card.kind == VoucherKind::AnyRole) {
-                        pool.push_back(&card);
-                    }
-                }
-                if (planned = top_left_of(pool); planned != nullptr) {
-                    planned_why = "use_any_for_promotion";
-                }
-            }
-            if (planned == nullptr) {
-                size_t planned_rank = std::numeric_limits<size_t>::max();
-                for (const auto& card : cards) {
-                    if (card.kind == VoucherKind::AnyRole) {
-                        continue;
-                    }
-                    for (const battle::Role role : card.roles) {
-                        const auto rank_it = role_rank.find(role);
-                        if (rank_it != role_rank.cend() && rank_it->second < planned_rank) {
-                            planned = &card;
-                            planned_rank = rank_it->second;
-                            planned_why = "use_nonany_for_new";
-                        }
-                    }
-                }
-            }
-            if (planned == nullptr) {
-                std::vector<const VoucherCard*> pool;
-                for (const auto& card : cards) {
-                    if (card.kind != VoucherKind::AnyRole) {
-                        pool.push_back(&card);
-                    }
-                }
-                if (planned = top_left_of(pool); planned != nullptr) {
-                    planned_why = "use_nonany_fallback";
-                }
-            }
-        }
-
-        LogInfo << __FUNCTION__ << "| Custom v3: hope shadow voucher plan: mode=" << policy.mode
-                << " hope=" << (hope ? hope->first : -1) << "/" << (hope ? hope->second : -1)
-                << " threshold=" << policy.threshold << " low=" << (hope_low ? 1 : 0)
-                << " promotion_targets=" << promotion_targets.size()
-                << " would_decide="
-                << (hope_low ? planned_why : (hope ? "above_threshold_current" : "hope_unreadable_current"))
-                << (planned != nullptr ? " planned_card=\"" : "") << (planned != nullptr ? planned->text : "")
-                << (planned != nullptr ? "\"" : "") << ".";
-
-        if (hope_enforce && hope_low) {
-            if (planned == nullptr) {
-                return leave_guidance();
-            }
-            return click_card(*planned, planned_why);
-        }
-    }
-
-    const VoucherCard* best_card = nullptr;
-    size_t best_rank = std::numeric_limits<size_t>::max();
-    for (const auto& card : cards) {
-        const auto rank_it = role_rank.find(card.role);
-        if (rank_it == role_rank.cend()) {
+        const int recruit_priority = RoguelikeRecruit.get_oper_info(theme, oper_name).recruit_priority;
+        if (recruit_priority < 1'885) {
             continue;
         }
-        if (best_card == nullptr || rank_it->second < best_rank ||
-            (rank_it->second == best_rank &&
-             (card.rect.y < best_card->rect.y ||
-              (card.rect.y == best_card->rect.y && card.rect.x < best_card->rect.x)))) {
-            best_card = &card;
-            best_rank = rank_it->second;
+        const battle::Role role = BattleData.get_first_role(oper_name);
+        if (role == battle::Role::Unknown) {
+            continue;
+        }
+        promotion_targets.push_back({ target_score(role, 0, false, recruit_priority), oper_name, role });
+    }
+    auto by_score = [](const VoucherTarget& lhs, const VoucherTarget& rhs) { return lhs.score < rhs.score; };
+    std::ranges::sort(promotion_targets, by_score);
+    std::ranges::sort(new_targets, by_score);
+
+    auto serves = [](const VoucherCard& card, battle::Role role) {
+        return card.kind == VoucherKind::AnyRole || std::ranges::find(card.roles, role) != card.roles.cend();
+    };
+    auto card_before = [](const VoucherCard& lhs, const VoucherCard& rhs) {
+        return lhs.rect.y < rhs.rect.y || (lhs.rect.y == rhs.rect.y && lhs.rect.x < rhs.rect.x);
+    };
+    // best non-any card serving a role: single-role before multi-role (the
+    // multi-role card keeps its other profession available), then position
+    auto best_nonany_for = [&cards, &serves, &card_before](battle::Role role) -> const VoucherCard* {
+        const VoucherCard* best = nullptr;
+        for (const auto& card : cards) {
+            if (card.kind == VoucherKind::AnyRole || !serves(card, role)) {
+                continue;
+            }
+            if (best == nullptr ||
+                (card.kind == VoucherKind::SingleRole && best->kind != VoucherKind::SingleRole) ||
+                (card.kind == best->kind && card_before(card, *best))) {
+                best = &card;
+            }
+        }
+        return best;
+    };
+    auto best_any = [&cards, &card_before]() -> const VoucherCard* {
+        const VoucherCard* best = nullptr;
+        for (const auto& card : cards) {
+            if (card.kind == VoucherKind::AnyRole && (best == nullptr || card_before(card, *best))) {
+                best = &card;
+            }
+        }
+        return best;
+    };
+
+    const VoucherCard* planned = nullptr;
+    const char* planned_why = "hold_any_leave";
+    std::string planned_target;
+    auto plan_from_targets = [&](const std::vector<VoucherTarget>& targets, bool priority_only, const char* why) {
+        for (const auto& target : targets) {
+            if (priority_only != is_priority_role(target.role)) {
+                continue;
+            }
+            if (const VoucherCard* card = best_nonany_for(target.role); card != nullptr) {
+                planned = card;
+                planned_why = why;
+                planned_target = target.name;
+                return true;
+            }
+        }
+        return false;
+    };
+    // 1-2: priority classes first, promotion before new recruit
+    // 3: non-priority promotion, 4: any-role for a promotion nothing else
+    //    can serve, 5: non-priority new recruit
+    if (!plan_from_targets(promotion_targets, true, "use_nonany_for_priority_promotion") &&
+        !plan_from_targets(new_targets, true, "use_nonany_for_priority_new") &&
+        !plan_from_targets(promotion_targets, false, "use_nonany_for_promotion")) {
+        if (!promotion_targets.empty()) {
+            if (planned = best_any(); planned != nullptr) {
+                planned_why = "use_any_for_promotion";
+                planned_target = promotion_targets.front().name;
+            }
+        }
+        if (planned == nullptr) {
+            plan_from_targets(new_targets, false, "use_nonany_for_new");
         }
     }
-    if (best_card == nullptr) {
-        LogInfo << __FUNCTION__ << "| Custom v3: no ordered profession on screen.";
-        return click_top_left();
+    if (planned == nullptr) {
+        // generic fallback over non-any cards: priority-class cards first,
+        // then multi-role, unknown-named last among non-any; position breaks
+        // ties. Any-role cards stay preserved through this tier.
+        auto fallback_rank = [&is_priority_role](const VoucherCard& card) {
+            if (card.kind == VoucherKind::SingleRole) {
+                return is_priority_role(card.role) ? 0 : 2;
+            }
+            if (card.kind == VoucherKind::MultiRole) {
+                return std::ranges::any_of(card.roles, is_priority_role) ? 1 : 3;
+            }
+            return 4; // UnknownNamed: coverage unconfirmed, spend before any-role only
+        };
+        int best_rank = std::numeric_limits<int>::max();
+        for (const auto& card : cards) {
+            if (card.kind == VoucherKind::AnyRole) {
+                continue;
+            }
+            const int rank = fallback_rank(card);
+            if (planned == nullptr || rank < best_rank || (rank == best_rank && card_before(card, *planned))) {
+                planned = &card;
+                best_rank = rank;
+                planned_why = "use_nonany_fallback";
+            }
+        }
+    }
+    if (planned == nullptr) {
+        // only any-role cards remain. Spend one on a new recruit only when
+        // hope is above the threshold; unreadable hope fails open (previous
+        // behaviour), low hope carries the voucher over by leaving. When the
+        // reserve count is already near the standard hold cap, spending is
+        // preferred over a carry-over that would overflow into fall-through
+        // recruits outside guidance.
+        const bool reserve_near_cap = m_reserve_count >= 3;
+        if (!hope_low || reserve_near_cap || !hope_enforce) {
+            if (planned = best_any(); planned != nullptr) {
+                planned_why = reserve_near_cap && hope_low ? "use_any_for_new_reserve_cap" : "use_any_for_new";
+            }
+        }
     }
 
-    LogInfo << __FUNCTION__ << "| Custom v3: guidance voucher order picks " << role_target.at(best_card->role)
-            << " next; click card: " << best_card->text;
-    return click_card(*best_card, "order_current");
+    LogInfo << __FUNCTION__ << "| Custom v3: hope shadow voucher plan: mode=" << policy.mode
+            << " hope=" << (hope ? hope->first : -1) << "/" << (hope ? hope->second : -1)
+            << " threshold=" << policy.threshold << " low=" << (hope_low ? 1 : 0)
+            << " promotion_targets=" << promotion_targets.size() << " would_decide=" << planned_why
+            << (planned_target.empty() ? "" : " target=\"") << planned_target
+            << (planned_target.empty() ? "" : "\"") << (planned != nullptr ? " planned_card=\"" : "")
+            << (planned != nullptr ? planned->text : "") << (planned != nullptr ? "\"" : "") << ".";
+
+    if (planned == nullptr) {
+        return leave_guidance();
+    }
+    return click_card(*planned, planned_why);
 }
 
 void asst::RoguelikeRecruitTaskPlugin::reset_in_run_variables()
