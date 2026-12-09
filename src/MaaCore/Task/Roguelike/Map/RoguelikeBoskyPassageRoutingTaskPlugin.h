@@ -47,7 +47,9 @@ private:
     mutable bool m_in_bosky_passage = false;
 
     // custom v3: vertical movement budget. Armed with two moves when a BoskyPassage visit is
-    // left (tickets are earned inside, then spent in a batch on the outer map before guidance:
+    // entered (tickets are earned inside, then spent on outer-map selections, consecutively
+    // if offered; the candlelight-exhausted exit passes no leave decision, so exit-arming
+    // never fired in v17):
     // extra battle nodes first, then BoskyPassage re-entry nodes), capped per run so a
     // re-entry loop cannot spend the whole run moving. User decision 2026-12-09, from the
     // recorded manual play of 2026-12-08.
@@ -57,14 +59,6 @@ private:
     mutable int m_vertical_budget = 0;
     mutable int m_vertical_total = 0;
     mutable bool m_vertical_check_pending = false;
-    // custom v3: true between arming the budget on a BoskyPassage exit and the
-    // NextLevel splash that returns to the outer map. That splash is part of
-    // the exit, not a floor change, so it must not clear the budget (v16:
-    // every armed budget was cleared by the exit splash before the marker
-    // task could run, so no vertical move ever fired). A later NextLevel
-    // (a real floor change) clears a leftover budget.
-    mutable bool m_vertical_budget_fresh = false;
-
     // 界园树洞地图使用单例模式，通过 RoguelikeBoskyPassageMap::get_instance() 访问
 };
 }

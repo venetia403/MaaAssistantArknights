@@ -46,7 +46,6 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::reset_in_run_variables()
     m_vertical_budget = 0;
     m_vertical_total = 0;
     m_vertical_check_pending = false;
-    m_vertical_budget_fresh = false;
 }
 
 bool asst::RoguelikeBoskyPassageRoutingTaskPlugin::verify(const AsstMsg msg, const json::value& details) const
@@ -74,6 +73,15 @@ bool asst::RoguelikeBoskyPassageRoutingTaskPlugin::verify(const AsstMsg msg, con
                         << " in this run; Disaster node is "
                         << (m_bosky_entry_count >= DisasterMinEntryCount ? "enabled" : "excluded")
                         << " for this visit.";
+                // custom v3: arm the vertical budget on entry, not on exit. The normal
+                // candlelight-exhausted exit never passes a leave decision, so exit-armed
+                // budgets never existed in v17 (0 armed in 2 runs). The marker only runs
+                // on the outer map, so arming here spends after the visit, however it ends.
+                if (m_vertical_budget < VerticalMovesPerBoskyExit) {
+                    m_vertical_budget = VerticalMovesPerBoskyExit;
+                }
+                LogInfo << __FUNCTION__ << "| Custom v3: vertical movement budget armed on BoskyPassage entry: "
+                        << m_vertical_budget << " moves (run total so far " << m_vertical_total << ").";
             }
         }
         else if (task_view.ends_with("Roguelike@ConfirmToLeaveBoskyPassage")) {
@@ -81,8 +89,9 @@ bool asst::RoguelikeBoskyPassageRoutingTaskPlugin::verify(const AsstMsg msg, con
             // marker task in Stages_default spends it before guidance is reached.
             if (m_in_bosky_passage) {
                 m_in_bosky_passage = false;
-                m_vertical_budget = VerticalMovesPerBoskyExit;
-                m_vertical_budget_fresh = true;
+                if (m_vertical_budget < VerticalMovesPerBoskyExit) {
+                    m_vertical_budget = VerticalMovesPerBoskyExit;
+                }
                 LogInfo << __FUNCTION__ << "| Custom v3: vertical movement budget armed: " << m_vertical_budget
                         << " moves (run total so far " << m_vertical_total << ").";
             }
@@ -90,25 +99,11 @@ bool asst::RoguelikeBoskyPassageRoutingTaskPlugin::verify(const AsstMsg msg, con
         else if (
             task_view.ends_with("Roguelike@NextLevel") || task_view.ends_with("Roguelike@StageGuidanceEnter") ||
             task_view.ends_with("Roguelike@StartExplore")) {
+            // custom v3: outer-map tasks end the visit, but never clear the vertical
+            // budget. Leftover moves stay spendable on later outer-map selections
+            // (consecutive moves, guidance/floor changes in between); only a refused
+            // dialog (tickets below cost) or the per-run cap stops spending.
             m_in_bosky_passage = false;
-            if (task_view.ends_with("Roguelike@NextLevel") && m_vertical_budget_fresh) {
-                // the NextLevel splash right after leaving the BoskyPassage is
-                // the return to the outer map, not a floor change: keep the
-                // budget so the marker in NextLevel's next chain can spend it
-                // (v16 root cause: this splash cleared every armed budget
-                // before StageVerticalMoveCheck was ever reached)
-                m_vertical_budget_fresh = false;
-                LogInfo << __FUNCTION__
-                        << "| Custom v3: vertical movement budget kept across BoskyPassage exit splash: "
-                        << m_vertical_budget << " moves.";
-            }
-            else if (!task_view.ends_with("Roguelike@StageGuidanceEnter")) {
-                // a new floor (or a new run) starts with tickets unspent until the next
-                // BoskyPassage visit earns more; guidance keeps the budget so a vertical
-                // battle can still be taken after recruiting if one remains
-                m_vertical_budget = 0;
-                m_vertical_budget_fresh = false;
-            }
         }
         return false;
     }
@@ -307,8 +302,9 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::bosky_decide_and_click(
         Log.info(__FUNCTION__, "| no open unvisited nodes available");
         // custom v3: this decision leaves the BoskyPassage, so the current visit is over
         m_in_bosky_passage = false;
-        m_vertical_budget = VerticalMovesPerBoskyExit;
-        m_vertical_budget_fresh = true;
+        if (m_vertical_budget < VerticalMovesPerBoskyExit) {
+            m_vertical_budget = VerticalMovesPerBoskyExit;
+        }
         LogInfo << __FUNCTION__ << "| Custom v3: vertical movement budget armed: " << m_vertical_budget
                 << " moves (run total so far " << m_vertical_total << ").";
         Task.set_task_base("RoguelikeRoutingAction", "JieGarden@RoguelikeRoutingAction-LeaveBoskyPassage");
@@ -391,8 +387,9 @@ std::vector<asst::RoguelikeNodeType>
 // with a ticket badge (x3) regardless of their type, so the HSV stage tasks never select a
 // vertical battle / BoskyPassage / guidance node. This check runs from the
 // StageVerticalMoveCheck marker at the head of Stages_default, but only spends when the budget
-// armed by leaving the BoskyPassage is available: tickets are earned inside first, then up to
-// two moves are spent in a batch before guidance, on extra battle nodes first and then on
+// armed by entering the BoskyPassage is available: tickets are earned inside first, then up to
+// two moves are spent on outer-map selections (consecutively if the map offers them),
+// on extra battle nodes first and then on
 // BoskyPassage re-entry nodes (the entrance node itself, or the safe house whose option
 // re-enters). Encounter nodes are the last resort. Guidance / trader / other nodes are never
 // bought. The destination label under the badge classifies the node; the confirmation dialog
@@ -405,6 +402,8 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::vertical_move_check()
     const std::string& theme = m_config->get_theme();
     const std::string no_move_task = theme + "@Roguelike@Stages_default_afterVerticalCheck";
 
+    LogInfo << __FUNCTION__ << "| Custom v3: vertical move check: budget=" << m_vertical_budget
+            << " total=" << m_vertical_total << " in_bosky=" << m_in_bosky_passage << ".";
     if (m_vertical_budget <= 0 || m_vertical_total >= VerticalMovesPerRunCap) {
         Task.set_task_base("RoguelikeRoutingAction", no_move_task);
         return;
