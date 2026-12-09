@@ -59,6 +59,10 @@ private:
     mutable int m_vertical_budget = 0;
     mutable int m_vertical_total = 0;
     mutable bool m_vertical_check_pending = false;
+    // custom v3: last ticket balance read from a vertical-move dialog, after paying for that
+    // move; -1 = unknown. A known balance below the cost stops spending without opening the
+    // dialog again. Reset on BoskyPassage entry, where battles earn more tickets.
+    mutable int m_vertical_tickets_known = -1;
     // 界园树洞地图使用单例模式，通过 RoguelikeBoskyPassageMap::get_instance() 访问
 };
 }

@@ -46,6 +46,7 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::reset_in_run_variables()
     m_vertical_budget = 0;
     m_vertical_total = 0;
     m_vertical_check_pending = false;
+    m_vertical_tickets_known = -1;
 }
 
 bool asst::RoguelikeBoskyPassageRoutingTaskPlugin::verify(const AsstMsg msg, const json::value& details) const
@@ -80,6 +81,8 @@ bool asst::RoguelikeBoskyPassageRoutingTaskPlugin::verify(const AsstMsg msg, con
                 if (m_vertical_budget < VerticalMovesPerBoskyExit) {
                     m_vertical_budget = VerticalMovesPerBoskyExit;
                 }
+                // battles inside earn tickets, so a balance read before this visit is stale
+                m_vertical_tickets_known = -1;
                 LogInfo << __FUNCTION__ << "| Custom v3: vertical movement budget armed on BoskyPassage entry: "
                         << m_vertical_budget << " moves (run total so far " << m_vertical_total << ").";
             }
@@ -95,6 +98,16 @@ bool asst::RoguelikeBoskyPassageRoutingTaskPlugin::verify(const AsstMsg msg, con
                 LogInfo << __FUNCTION__ << "| Custom v3: vertical movement budget armed: " << m_vertical_budget
                         << " moves (run total so far " << m_vertical_total << ").";
             }
+        }
+        else if (task_view.ends_with("Roguelike@StageVerticalDialogCancelInsufficient")) {
+            // custom v3: the theme cancelled a vertical-move dialog whose remaining ticket
+            // count was below the cost (v17tianshi1i: remaining 0 on the third move, the
+            // confirm task hit its maxTimes and the marker looped under the open dialog).
+            // Stop spending until the next BoskyPassage visit re-arms the budget.
+            m_vertical_budget = 0;
+            m_vertical_tickets_known = 0;
+            LogWarn << __FUNCTION__
+                    << "| Custom v3: vertical move cancelled for insufficient tickets; budget cleared.";
         }
         else if (
             task_view.ends_with("Roguelike@NextLevel") || task_view.ends_with("Roguelike@StageGuidanceEnter") ||
@@ -441,6 +454,69 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::vertical_move_check()
         }
     }
 
+    // The marker OCR also matches node labels visible under an already-open vertical-move
+    // confirmation dialog (v17tianshi1i: remaining 0, the confirm task exhausted its
+    // maxTimes, and the marker / routing action looped for 18 minutes under the dialog).
+    // When the dialog is up, never start a new candidate search: read its remaining count,
+    // cancel and clear the budget when it cannot be paid for, otherwise hand back to the
+    // enter chain that confirms it.
+    {
+        bool dialog_open = false;
+        int dialog_remaining = -1;
+        for (const auto& line : *results_opt) {
+            if (line.text.find("縦のパスを開通") != std::string::npos ||
+                line.text.find("パスを開通しますか") != std::string::npos ||
+                line.text.find("开通纵向") != std::string::npos) {
+                dialog_open = true;
+            }
+            const size_t pos = line.text.find("残り");
+            if (pos == std::string::npos) {
+                continue;
+            }
+            int value = -1;
+            for (size_t i = pos + std::string("残り").size(); i < line.text.size(); ++i) {
+                if (line.text[i] >= '0' && line.text[i] <= '9') {
+                    value = (value < 0 ? 0 : value) * 10 + (line.text[i] - '0');
+                }
+                else if (value >= 0) {
+                    break;
+                }
+            }
+            if (value >= 0) {
+                dialog_remaining = value;
+            }
+        }
+        if (dialog_open) {
+            if (dialog_remaining >= 0 && dialog_remaining < VerticalMoveTicketCost) {
+                LogWarn << __FUNCTION__ << "| Custom v3: vertical dialog already open with remaining tickets "
+                        << dialog_remaining << " below cost " << VerticalMoveTicketCost
+                        << "; cancelling and clearing the budget.";
+                // cancel button of the full-width dialog (left half center), measured
+                // from shots/rogue_watch_20261209_2239.png
+                ctrler()->click(Point(320, 487));
+                sleep(600);
+                m_vertical_budget = 0;
+                m_vertical_tickets_known = dialog_remaining;
+                Task.set_task_base("RoguelikeRoutingAction", no_move_task);
+                return;
+            }
+            LogInfo << __FUNCTION__ << "| Custom v3: vertical dialog already open (remaining=" << dialog_remaining
+                    << "); returning to the enter chain.";
+            Task.set_task_base("RoguelikeRoutingAction", theme + "@Roguelike@StageVerticalMoveEnter");
+            return;
+        }
+    }
+
+    // a balance read from an earlier dialog in this visit: do not even open the dialog
+    // when the move cannot be paid for
+    if (m_vertical_tickets_known >= 0 && m_vertical_tickets_known < VerticalMoveTicketCost) {
+        LogInfo << __FUNCTION__ << "| Custom v3: known ticket balance " << m_vertical_tickets_known
+                << " below cost " << VerticalMoveTicketCost << "; skipping vertical movement.";
+        m_vertical_budget = 0;
+        Task.set_task_base("RoguelikeRoutingAction", no_move_task);
+        return;
+    }
+
     if (m_vertical_budget <= 0 || m_vertical_total >= VerticalMovesPerRunCap) {
         Task.set_task_base("RoguelikeRoutingAction", no_move_task);
         return;
@@ -582,14 +658,19 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::vertical_move_check()
     if (remaining >= 0 && remaining < VerticalMoveTicketCost) {
         LogWarn << __FUNCTION__ << "| Custom v3: vertical move refused, remaining tickets " << remaining
                 << " below cost " << VerticalMoveTicketCost << "; cancelling the dialog.";
-        // cancel button of the confirmation dialog (left half), measured from recorded play
-        ctrler()->click(Point(284, 484));
+        // cancel button of the full-width dialog (left half center), measured from
+        // shots/rogue_watch_20261209_2239.png
+        ctrler()->click(Point(320, 487));
         sleep(600);
         m_vertical_budget = 0;
+        m_vertical_tickets_known = remaining;
         Task.set_task_base("RoguelikeRoutingAction", no_move_task);
         return;
     }
 
+    if (remaining >= VerticalMoveTicketCost) {
+        m_vertical_tickets_known = remaining - VerticalMoveTicketCost;
+    }
     --m_vertical_budget;
     ++m_vertical_total;
     LogInfo << __FUNCTION__ << "| Custom v3: vertical move #" << m_vertical_total << " kind=" << best->kind
