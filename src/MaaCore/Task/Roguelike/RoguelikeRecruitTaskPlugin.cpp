@@ -102,6 +102,7 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
     }
 
     ++m_recruit_count;
+    m_reserve_full_fallthrough = false;
 
     auto& theme = m_config->get_theme();
     auto mode = m_config->get_mode();
@@ -200,8 +201,13 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                 Log.warn(__FUNCTION__, "| Confirm button did not disappear in time, continue recruitment process.");
             }
             else if (mode == RoguelikeMode::Exp) {
-                // 保留不可（到达上限等）：按用户决定（2026-11-29）落入下方默认优先级招募流程
-                LogInfo << __FUNCTION__ << "| Custom v3: reserve unavailable, fall through to priority recruitment.";
+                // custom v3 (2026-12-09, user policy): no reserve slot left, so
+                // only a hope-free 4-star new recruit may be taken here; hope
+                // stays reserved for StageGuidance. The candidate filter below
+                // enforces this (m_reserve_full_fallthrough).
+                m_reserve_full_fallthrough = true;
+                LogInfo << __FUNCTION__
+                        << "| Custom v3: reserve unavailable, fall through to hope-free 4-star recruitment only.";
             }
         }
     }
@@ -491,6 +497,26 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                 }
             }
 
+            // custom v3 (2026-12-09): reserve-full fall-through outside
+            // guidance takes only an unowned 4-star (hope cost 0); every
+            // other candidate, promotions included, is suppressed so hope
+            // is not spent outside StageGuidance.
+            if (m_reserve_full_fallthrough && priority > 0) {
+                const bool owned = chars_map.contains(oper_info.name);
+                const int rarity = BattleData.get_rarity(BattleData.get_first_role(oper_info.name), oper_info.name);
+                if (owned || rarity != 4) {
+                    LogInfo << __FUNCTION__
+                            << "| Custom v3: reserve-full fall-through suppresses candidate: " << oper_info.name
+                            << " owned=" << (owned ? 1 : 0) << " rarity=" << rarity << ".";
+                    priority = 0;
+                }
+                else {
+                    LogInfo << __FUNCTION__
+                            << "| Custom v3: reserve-full fall-through allows hope-free 4-star: " << oper_info.name
+                            << ".";
+                }
+            }
+
             // 优先级为0，可能练度不够被忽略
             if (priority <= 0) {
                 continue;
@@ -563,7 +589,7 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
         // custom v3: under an active hope hold this fallback is a new recruit
         // too, so it is suppressed together with the unowned branch above
         for (const auto& info : oper_list) {
-            if (info.elite != 2 || (m_hope_hold_active && m_in_guidance)) {
+            if (info.elite != 2 || (m_hope_hold_active && m_in_guidance) || m_reserve_full_fallthrough) {
                 continue;
             }
             Log.trace(__FUNCTION__, "| Choose temporary recruitment elite 2:", info.name, info.elite, info.level);
@@ -581,6 +607,11 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
         //     return true;
         // }
 
+        if (m_reserve_full_fallthrough) {
+            LogInfo << __FUNCTION__
+                    << "| Custom v3: reserve-full fall-through: no hope-free 4-star candidate; "
+                       "leaving the recruit screen without recruiting.";
+        }
         if (m_hope_hold_active && m_in_guidance) {
             // the promotion target the any-role voucher was spent for is not
             // selectable (greyed out / absent); exit through the existing
@@ -849,6 +880,7 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
         AnyRole,
         SingleRole,
         MultiRole,
+        TempPromotion,
         UnknownNamed,
     };
     struct VoucherCard
@@ -863,7 +895,17 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
         const size_t begin = text.find_first_not_of(' ');
         const size_t end = text.find_last_not_of(' ');
         const std::string trimmed = begin == std::string::npos ? "" : text.substr(begin, end - begin + 1);
-        if (trimmed == "招集券") {
+        if ((text.find("臨時") != std::string::npos &&
+             (text.find("昇進") != std::string::npos || text.find("契約") != std::string::npos)) ||
+            (text.find("临时") != std::string::npos &&
+             (text.find("直升") != std::string::npos || text.find("晋升") != std::string::npos))) {
+            // custom v3 (2026-12-09, user policy): temporary-promotion
+            // vouchers (JP ｢★5/★6臨時契約昇進招集券｣) cost no hope, so they
+            // are spent first in guidance. Checked before role parsing so a
+            // profession word in the title cannot reclassify them.
+            card.kind = VoucherKind::TempPromotion;
+        }
+        else if (trimmed == "招集券") {
             card.kind = VoucherKind::AnyRole;
         }
         else if (text.find("要塞協議招集券") != std::string::npos) {
@@ -888,6 +930,8 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
             return "single_role";
         case VoucherKind::MultiRole:
             return "multi_role";
+        case VoucherKind::TempPromotion:
+            return "temp_promotion";
         case VoucherKind::UnknownNamed:
             return "unknown_named";
         }
@@ -914,13 +958,30 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
                 << " (role " << static_cast<int>(card.role) << ", kind " << kind_name(card.kind) << ")";
     }
 
+    // custom v3 (2026-12-09): professions whose vouchers can recruit the
+    // firepower carries; at depleted hope these vouchers are the ones held
+    // over instead of being spent on a new recruit that hope cannot pay for.
+    auto is_priority_role = [](battle::Role role) {
+        return role == battle::Role::Support || role == battle::Role::Sniper || role == battle::Role::Caster ||
+               role == battle::Role::Special;
+    };
+    auto priority_capable = [&is_priority_role](const VoucherCard& card) {
+        return card.kind == VoucherKind::AnyRole || card.kind == VoucherKind::UnknownNamed ||
+               std::ranges::any_of(card.roles, is_priority_role);
+    };
+
     // custom v3: every card click goes through here so the hope state for the
     // following recruit screen is recorded in all modes; the hold flag that
     // suppresses new recruits is only ever set in enforce mode at low hope
-    auto click_card = [this, &hope, hope_low, hope_enforce, &kind_name](const VoucherCard& card, const char* why) {
+    auto click_card = [this, &hope, hope_low, hope_enforce, &kind_name, &priority_capable](
+                          const VoucherCard& card, const char* why) {
         m_last_voucher_any_role = card.kind == VoucherKind::AnyRole;
         m_hope_at_voucher = hope ? hope->first : -1;
-        m_hope_hold_active = hope_enforce && hope_low && m_last_voucher_any_role;
+        // a priority-capable voucher spent at low hope was spent for a
+        // promotion; suppress new recruits on the recruit screen so it is
+        // not converted into one hope cannot properly pay for
+        m_hope_hold_active = hope_enforce && hope_low && priority_capable(card) &&
+                             std::string(why).find("promotion") != std::string::npos;
         LogInfo << __FUNCTION__ << "| Custom v3: hope shadow voucher decision=" << why
                 << " hope=" << m_hope_at_voucher << " low=" << (hope_low ? 1 : 0)
                 << " card=\"" << card.text << "\" kind=" << kind_name(card.kind) << ".";
@@ -931,13 +992,13 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
     // without spending it. (1170,592) is the field-proven ｢離れる｣ tap; the
     // theme's StageGuidanceSelectVoucher next must include
     // StageGuidanceExitConfirm so the exit-confirm screen is handled.
-    auto leave_guidance = [this, &hope, hope_low]() {
+    auto leave_guidance = [this, &hope, hope_low](const char* why = "hold_any_leave") {
         m_last_voucher_any_role = false;
         m_hope_at_voucher = hope ? hope->first : -1;
         m_hope_hold_active = false;
-        LogInfo << __FUNCTION__ << "| Custom v3: hope shadow voucher decision=hold_any_leave"
+        LogInfo << __FUNCTION__ << "| Custom v3: hope shadow voucher decision=" << why
                 << " hope=" << m_hope_at_voucher << " low=" << (hope_low ? 1 : 0)
-                << "; leaving StageGuidance with the any-role voucher unspent.";
+                << "; leaving StageGuidance with the held voucher(s) unspent.";
         ctrler()->click(Rect(1170, 592, 1, 1));
         return true;
     };
@@ -946,10 +1007,14 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
     // click the top-left card. In enforce mode at low hope the fallback must
     // not spend an any-role voucher, so it restricts itself to other cards
     // and leaves instead when only any-role cards remain.
-    auto click_top_left = [this, &cards, &click_card, &leave_guidance, hope_enforce, hope_low]() {
+    auto click_top_left = [this, &cards, &click_card, &leave_guidance, hope_enforce, hope_low, &priority_capable]() {
         const VoucherCard* best = nullptr;
         for (const auto& card : cards) {
-            if (hope_enforce && hope_low && card.kind == VoucherKind::AnyRole) {
+            if (card.kind == VoucherKind::TempPromotion) {
+                best = &card;
+                break;
+            }
+            if (hope_enforce && hope_low && priority_capable(card)) {
                 continue;
             }
             if (best == nullptr || card.rect.y < best->rect.y ||
@@ -958,7 +1023,7 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
             }
         }
         if (best == nullptr) {
-            return leave_guidance();
+            return leave_guidance("hold_priority_leave");
         }
         LogInfo << __FUNCTION__ << "| Custom v3: guidance voucher fallback, click top-left card: " << best->text;
         return click_card(*best, "fallback_top_left");
@@ -979,10 +1044,6 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
     // on a promotion no other card can serve; any-role new recruits require
     // hope above the threshold (enforce mode). Named vouchers of unconfirmed
     // coverage stay UnknownNamed and are never treated as any-role.
-    auto is_priority_role = [](battle::Role role) {
-        return role == battle::Role::Support || role == battle::Role::Sniper || role == battle::Role::Caster ||
-               role == battle::Role::Special;
-    };
     const auto& team_opers = m_config->status().opers;
     struct VoucherTarget
     {
@@ -1087,11 +1148,32 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
         }
         return false;
     };
+    // 0: temporary-promotion vouchers cost no hope, so they go first
+    //    (6-star before 5-star, then position). User policy 2026-12-09.
+    for (const auto& card : cards) {
+        if (card.kind != VoucherKind::TempPromotion) {
+            continue;
+        }
+        if (planned == nullptr ||
+            (card.text.find("6") != std::string::npos && planned->text.find("6") == std::string::npos) ||
+            ((card.text.find("6") != std::string::npos) == (planned->text.find("6") != std::string::npos) &&
+             card_before(card, *planned))) {
+            planned = &card;
+            planned_why = "use_temp_promotion_first";
+        }
+    }
     // 1-2: priority classes first, promotion before new recruit
     // 3: non-priority promotion, 4: any-role for a promotion nothing else
-    //    can serve, 5: non-priority new recruit
-    if (!plan_from_targets(promotion_targets, true, "use_nonany_for_priority_promotion") &&
-        !plan_from_targets(new_targets, true, "use_nonany_for_priority_new") &&
+    //    can serve, 5: non-priority new recruit.
+    // Limited hold (user policy 2026-12-09): at depleted hope (<= threshold,
+    // enforce mode) a priority-class voucher is not spent on a new recruit;
+    // it is held for a later guidance once hope recovers. Promotions and
+    // non-priority spending still proceed, so guidance only ends when
+    // nothing but held priority vouchers remain.
+    const bool hold_priority_new = hope_enforce && hope_low;
+    if (planned == nullptr &&
+        !plan_from_targets(promotion_targets, true, "use_nonany_for_priority_promotion") &&
+        (hold_priority_new || !plan_from_targets(new_targets, true, "use_nonany_for_priority_new")) &&
         !plan_from_targets(promotion_targets, false, "use_nonany_for_promotion")) {
         if (!promotion_targets.empty()) {
             if (planned = best_any(); planned != nullptr) {
@@ -1118,7 +1200,10 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
         };
         int best_rank = std::numeric_limits<int>::max();
         for (const auto& card : cards) {
-            if (card.kind == VoucherKind::AnyRole) {
+            if (card.kind == VoucherKind::AnyRole || card.kind == VoucherKind::TempPromotion) {
+                continue;
+            }
+            if (hold_priority_new && priority_capable(card)) {
                 continue;
             }
             const int rank = fallback_rank(card);
@@ -1132,14 +1217,12 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
     if (planned == nullptr) {
         // only any-role cards remain. Spend one on a new recruit only when
         // hope is above the threshold; unreadable hope fails open (previous
-        // behaviour), low hope carries the voucher over by leaving. When the
-        // reserve count is already near the standard hold cap, spending is
-        // preferred over a carry-over that would overflow into fall-through
-        // recruits outside guidance.
-        const bool reserve_near_cap = m_reserve_count >= 3;
-        if (!hope_low || reserve_near_cap || !hope_enforce) {
+        // behaviour), depleted hope carries the voucher over by leaving.
+        // The old cumulative reserve-count bypass is removed: it made the
+        // hold almost never fire after three reserves in a run.
+        if (!hold_priority_new) {
             if (planned = best_any(); planned != nullptr) {
-                planned_why = reserve_near_cap && hope_low ? "use_any_for_new_reserve_cap" : "use_any_for_new";
+                planned_why = "use_any_for_new";
             }
         }
     }
@@ -1153,7 +1236,7 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
             << (planned != nullptr ? planned->text : "") << (planned != nullptr ? "\"" : "") << ".";
 
     if (planned == nullptr) {
-        return leave_guidance();
+        return leave_guidance(hold_priority_new ? "hold_priority_leave" : "hold_any_leave");
     }
     return click_card(*planned, planned_why);
 }
@@ -1167,6 +1250,7 @@ void asst::RoguelikeRecruitTaskPlugin::reset_in_run_variables()
     m_last_voucher_any_role = false;
     m_hope_at_voucher = -1;
     m_hope_hold_active = false;
+    m_reserve_full_fallthrough = false;
     m_starts_complete = false;
     m_team_complete = false;
     m_config->reset_start_oper_index();

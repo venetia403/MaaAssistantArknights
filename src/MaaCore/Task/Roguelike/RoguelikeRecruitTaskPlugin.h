@@ -81,6 +81,9 @@ private:
     bool m_last_voucher_any_role = false;
     int m_hope_at_voucher = -1;
     bool m_hope_hold_active = false;
+    // custom v3: reserve slot full outside guidance; only a hope-free
+    // 4-star new recruit may be taken on this recruit screen
+    bool m_reserve_full_fallthrough = false;
     bool m_starts_complete = false; // 开局干员是否已经招募，阵容中必须有开局干员，没有前仅招募start干员或预备干员
     bool m_team_complete = false;   // 阵容是否完备，阵容完备前，仅招募key干员或预备干员
     // 指定的黑流策略；刷等级为空时 Core 推断为会飞三层的 burn 系策略
