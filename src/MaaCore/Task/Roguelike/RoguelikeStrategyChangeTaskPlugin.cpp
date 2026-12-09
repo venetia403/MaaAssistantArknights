@@ -19,7 +19,11 @@ bool asst::RoguelikeStrategyChangeTaskPlugin::verify(AsstMsg msg, const json::va
     if (task_view.starts_with(roguelike_name)) {
         task_view.remove_prefix(roguelike_name.length());
     }
-    if (task_view == "Roguelike@StrategyChange") {
+    // custom v3: StrategyChangeAfterVertical is the same strategy reset used after the
+    // vertical-move check; its theme next goes straight to node selection instead of
+    // Roguelike@Stages, whose Stages_default list contains the vertical-move marker
+    // again and looped forever when the budget was 0 (v17tianshi1 stall).
+    if (task_view == "Roguelike@StrategyChange" || task_view == "Roguelike@StrategyChangeAfterVertical") {
         m_result = details.get("details", "result", json::object());
         return true;
     }
