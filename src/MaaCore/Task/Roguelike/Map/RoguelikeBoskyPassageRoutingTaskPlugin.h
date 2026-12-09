@@ -57,6 +57,13 @@ private:
     mutable int m_vertical_budget = 0;
     mutable int m_vertical_total = 0;
     mutable bool m_vertical_check_pending = false;
+    // custom v3: true between arming the budget on a BoskyPassage exit and the
+    // NextLevel splash that returns to the outer map. That splash is part of
+    // the exit, not a floor change, so it must not clear the budget (v16:
+    // every armed budget was cleared by the exit splash before the marker
+    // task could run, so no vertical move ever fired). A later NextLevel
+    // (a real floor change) clears a leftover budget.
+    mutable bool m_vertical_budget_fresh = false;
 
     // 界园树洞地图使用单例模式，通过 RoguelikeBoskyPassageMap::get_instance() 访问
 };

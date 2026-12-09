@@ -992,14 +992,52 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
     // without spending it. (1170,592) is the field-proven ｢離れる｣ tap; the
     // theme's StageGuidanceSelectVoucher next must include
     // StageGuidanceExitConfirm so the exit-confirm screen is handled.
-    auto leave_guidance = [this, &hope, hope_low](const char* why = "hold_any_leave") {
+    auto leave_guidance = [this, &hope, hope_low, &theme](const char* why = "hold_any_leave") {
         m_last_voucher_any_role = false;
         m_hope_at_voucher = hope ? hope->first : -1;
         m_hope_hold_active = false;
         LogInfo << __FUNCTION__ << "| Custom v3: hope shadow voucher decision=" << why
                 << " hope=" << m_hope_at_voucher << " low=" << (hope_low ? 1 : 0)
                 << "; leaving StageGuidance with the held voucher(s) unspent.";
-        ctrler()->click(Rect(1170, 592, 1, 1));
+        // Verified leave (v16suitai2: a single unverified tap at (1170,592)
+        // never left the voucher screen; the SelectVoucher next chain matched
+        // UseConfirm/Gate on the still-open screen and re-entered this
+        // decision 56 times over ~7 minutes until SelectVoucher maxTimes
+        // forced StageGuidanceLeave). Click the OCR-located leave button,
+        // wait, and confirm the exit text screen; retry a few times instead
+        // of handing an unverified tap back to the task chain.
+        const std::string leave_task = theme + "@Roguelike@StageGuidanceLeave";
+        const std::string exit_task = theme + "@Roguelike@StageGuidanceExitConfirm";
+        for (int attempt = 0; attempt < 4; ++attempt) {
+            bool clicked = false;
+            if (Task.get(leave_task) != nullptr) {
+                OCRer leave_analyzer(ctrler()->get_image());
+                leave_analyzer.set_task_info(leave_task);
+                if (const auto leave_opt = leave_analyzer.analyze(); leave_opt && !leave_opt->empty()) {
+                    ctrler()->click(leave_opt->front().rect);
+                    clicked = true;
+                }
+            }
+            if (!clicked) {
+                ctrler()->click(Rect(1170, 592, 1, 1));
+            }
+            sleep(1800);
+            if (Task.get(exit_task) != nullptr) {
+                OCRer exit_analyzer(ctrler()->get_image());
+                exit_analyzer.set_task_info(exit_task);
+                if (const auto exit_opt = exit_analyzer.analyze(); exit_opt && !exit_opt->empty()) {
+                    LogInfo << __FUNCTION__ << "| Custom v3: guidance leave verified on attempt " << attempt + 1
+                            << "; exit text screen is up.";
+                    ctrler()->click(Rect(640, 647, 1, 1));
+                    sleep(1200);
+                    return true;
+                }
+            }
+            LogWarn << __FUNCTION__ << "| Custom v3: guidance leave attempt " << attempt + 1
+                    << " did not reach the exit text screen; retrying.";
+        }
+        LogWarn << __FUNCTION__
+                << "| Custom v3: guidance leave unverified after retries; handing back to the task chain.";
         return true;
     };
 

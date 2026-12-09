@@ -46,6 +46,7 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::reset_in_run_variables()
     m_vertical_budget = 0;
     m_vertical_total = 0;
     m_vertical_check_pending = false;
+    m_vertical_budget_fresh = false;
 }
 
 bool asst::RoguelikeBoskyPassageRoutingTaskPlugin::verify(const AsstMsg msg, const json::value& details) const
@@ -81,6 +82,7 @@ bool asst::RoguelikeBoskyPassageRoutingTaskPlugin::verify(const AsstMsg msg, con
             if (m_in_bosky_passage) {
                 m_in_bosky_passage = false;
                 m_vertical_budget = VerticalMovesPerBoskyExit;
+                m_vertical_budget_fresh = true;
                 LogInfo << __FUNCTION__ << "| Custom v3: vertical movement budget armed: " << m_vertical_budget
                         << " moves (run total so far " << m_vertical_total << ").";
             }
@@ -89,11 +91,23 @@ bool asst::RoguelikeBoskyPassageRoutingTaskPlugin::verify(const AsstMsg msg, con
             task_view.ends_with("Roguelike@NextLevel") || task_view.ends_with("Roguelike@StageGuidanceEnter") ||
             task_view.ends_with("Roguelike@StartExplore")) {
             m_in_bosky_passage = false;
-            if (!task_view.ends_with("Roguelike@StageGuidanceEnter")) {
+            if (task_view.ends_with("Roguelike@NextLevel") && m_vertical_budget_fresh) {
+                // the NextLevel splash right after leaving the BoskyPassage is
+                // the return to the outer map, not a floor change: keep the
+                // budget so the marker in NextLevel's next chain can spend it
+                // (v16 root cause: this splash cleared every armed budget
+                // before StageVerticalMoveCheck was ever reached)
+                m_vertical_budget_fresh = false;
+                LogInfo << __FUNCTION__
+                        << "| Custom v3: vertical movement budget kept across BoskyPassage exit splash: "
+                        << m_vertical_budget << " moves.";
+            }
+            else if (!task_view.ends_with("Roguelike@StageGuidanceEnter")) {
                 // a new floor (or a new run) starts with tickets unspent until the next
                 // BoskyPassage visit earns more; guidance keeps the budget so a vertical
                 // battle can still be taken after recruiting if one remains
                 m_vertical_budget = 0;
+                m_vertical_budget_fresh = false;
             }
         }
         return false;
@@ -294,6 +308,7 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::bosky_decide_and_click(
         // custom v3: this decision leaves the BoskyPassage, so the current visit is over
         m_in_bosky_passage = false;
         m_vertical_budget = VerticalMovesPerBoskyExit;
+        m_vertical_budget_fresh = true;
         LogInfo << __FUNCTION__ << "| Custom v3: vertical movement budget armed: " << m_vertical_budget
                 << " moves (run total so far " << m_vertical_total << ").";
         Task.set_task_base("RoguelikeRoutingAction", "JieGarden@RoguelikeRoutingAction-LeaveBoskyPassage");
@@ -441,9 +456,15 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::vertical_move_check()
         // the badge is a small pill reading x3 next to a ticket icon; OCR may keep the
         // multiplication sign, turn it into x, or drop it and keep only the digit
         const std::string& text = badge.text;
-        const bool is_badge = (text.find("×3") != std::string::npos || text.find("x3") != std::string::npos ||
-                               text.find("X3") != std::string::npos) &&
-                              badge.rect.width <= 90 && badge.score >= 0.5;
+        const bool is_badge =
+            ((text.find("×3") != std::string::npos || text.find("x3") != std::string::npos ||
+              text.find("X3") != std::string::npos || text.find("✕3") != std::string::npos ||
+              text.find("× 3") != std::string::npos || text.find("x 3") != std::string::npos) &&
+             badge.rect.width <= 90 && badge.score >= 0.5) ||
+            // OCR may drop the multiplication sign and keep only the digit;
+            // a buyable destination label below is still required, so a stray
+            // digit elsewhere on the map cannot buy anything by itself
+            (text == "3" && badge.rect.width <= 60 && badge.rect.height <= 40 && badge.score >= 0.8);
         if (!is_badge) {
             continue;
         }
@@ -484,6 +505,21 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::vertical_move_check()
     }
 
     if (!best) {
+        // dump what the map OCR saw so a non-firing check can be split into
+        // badge-missed vs label-missed from the audit log alone (v16 could not)
+        std::string seen;
+        for (const auto& line : *results_opt) {
+            if (!seen.empty()) {
+                seen += " | ";
+            }
+            seen += "\"" + line.text + "\" [" + std::to_string(line.rect.x) + "," + std::to_string(line.rect.y) +
+                    "," + std::to_string(line.rect.width) + "x" + std::to_string(line.rect.height) + "]";
+            if (seen.size() > 900) {
+                seen += " ...";
+                break;
+            }
+        }
+        LogInfo << __FUNCTION__ << "| Custom v3: vertical check OCR saw: " << seen;
         LogInfo << __FUNCTION__ << "| Custom v3: vertical budget " << m_vertical_budget
                 << " available but no buyable vertical node on this screen; continuing normally.";
         Task.set_task_base("RoguelikeRoutingAction", no_move_task);
