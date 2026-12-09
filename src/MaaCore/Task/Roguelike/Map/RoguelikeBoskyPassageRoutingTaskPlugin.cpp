@@ -404,10 +404,6 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::vertical_move_check()
 
     LogInfo << __FUNCTION__ << "| Custom v3: vertical move check: budget=" << m_vertical_budget
             << " total=" << m_vertical_total << " in_bosky=" << m_in_bosky_passage << ".";
-    if (m_vertical_budget <= 0 || m_vertical_total >= VerticalMovesPerRunCap) {
-        Task.set_task_base("RoguelikeRoutingAction", no_move_task);
-        return;
-    }
 
     const std::string analyze_task_name = theme + "@Roguelike@StageVerticalMoveAnalyze";
     if (Task.get(analyze_task_name) == nullptr) {
@@ -423,6 +419,29 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::vertical_move_check()
     const auto results_opt = analyzer.analyze();
     if (!results_opt) {
         LogWarn << __FUNCTION__ << "| Custom v3: vertical move map OCR found nothing; skipping this check.";
+        Task.set_task_base("RoguelikeRoutingAction", no_move_task);
+        return;
+    }
+
+    // The marker OCR also matches the battle victory screen, whose panels read
+    // ｢ 本作戦中 ｣ and ｢ 現在の希望/最大希望 ｣ (screenshot-identified 2026-12-09,
+    // v17tianshi1d): ClickToDrops expands Stages#next, the marker matched there
+    // before the click advanced the screen, and routing to the after-check list
+    // removed the ClickToDrops re-click that normally advances it, so the run
+    // abandoned. On that screen, hand routing back to the ClickToDrops
+    // continuation instead of the node-selection list, whatever the budget is.
+    for (const auto& line : *results_opt) {
+        if (line.text.find("本作戦中") != std::string::npos || line.text.find("現在の希望") != std::string::npos ||
+            line.text.find("本场作战") != std::string::npos) {
+            LogInfo << __FUNCTION__
+                    << "| Custom v3: vertical marker matched on the battle victory screen (text=\"" << line.text
+                    << "\"); returning to the ClickToDrops continuation.";
+            Task.set_task_base("RoguelikeRoutingAction", theme + "@Roguelike@StageVerticalCheckFallback");
+            return;
+        }
+    }
+
+    if (m_vertical_budget <= 0 || m_vertical_total >= VerticalMovesPerRunCap) {
         Task.set_task_base("RoguelikeRoutingAction", no_move_task);
         return;
     }
