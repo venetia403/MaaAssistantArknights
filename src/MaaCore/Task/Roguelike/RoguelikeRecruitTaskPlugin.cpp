@@ -396,9 +396,32 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                                                               recruit_info.promote_priority_when_team_full
                                                         : recruit_info.recruit_priority + recruit_info.promote_priority;
                 }
-                else if (oper_info.elite == 1 && (oper_info.level >= 55 || oper_info.level == 0)) {
+                else if (
+                    oper_info.elite == 1 &&
+                    (oper_info.level >= 55 || oper_info.level == 0 || recruit_info.recruit_priority >= 1'885 ||
+                     std::ranges::find(
+                         RoguelikeRecruit.get_guidance_voucher_order(m_config->get_theme()),
+                         oper_info.name) !=
+                         RoguelikeRecruit.get_guidance_voucher_order(m_config->get_theme()).cend())) {
                     // 精一55级以上
                     // 等级是 0 一般是识别错了，多发生于外服，一般都是一错全错，先凑合着招一个吧，比不招人强 orz
+                    // custom v3 (2026-12-09): the level OCR misreads some cards
+                    // (酒神 Lv80 read as Lv30 in every v16 run), so the low level
+                    // filter must not veto the operators the config wants most:
+                    // the high recruit-priority band (1885+, same threshold as the
+                    // guidance promotion boost) and the guidance voucher order,
+                    // which the voucher planner already targets independently.
+                    // The displayed level is the owned state, not promotion
+                    // eligibility (电弧 recruited at elite 1 level 30 promoted to
+                    // elite 2 level 90 in the same run), so even a truly low
+                    // level exempt operator only stays weak until promoted.
+                    // Elite 0 is never exempt.
+                    if (oper_info.level > 0 && oper_info.level < 55) {
+                        LogInfo << __FUNCTION__
+                                << "| Custom v3: low level exemption for high priority oper: " << oper_info.name
+                                << " elite " << oper_info.elite << " level " << oper_info.level
+                                << " recruit_priority " << recruit_info.recruit_priority;
+                    }
                     priority = team_full_without_rookie ? recruit_info.recruit_priority_when_team_full
                                                         : recruit_info.recruit_priority;
                 }
