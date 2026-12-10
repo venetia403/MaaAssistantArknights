@@ -402,10 +402,11 @@ std::vector<asst::RoguelikeNodeType>
 // StageVerticalMoveCheck marker at the head of Stages_default, but only spends when the budget
 // armed by entering the BoskyPassage is available: tickets are earned inside first, then up to
 // two moves are spent on outer-map selections (consecutively if the map offers them),
-// on extra battle nodes first and then on
-// BoskyPassage re-entry nodes (the entrance node itself, or the safe house whose option
-// re-enters). Encounter nodes are the last resort. Guidance / trader / other nodes are never
-// bought. The destination label under the badge classifies the node; the confirmation dialog
+// only on emergency battle nodes, BoskyPassage re-entry nodes, and guidance nodes
+// (user decision 2026-12-10: whole-map judgment is the longer-term goal; until then a
+// vertical move fires only when one of those three sits above the current node).
+// Plain battle / safe house / encounter / trader / other nodes are never bought.
+// The destination label under the badge classifies the node; the confirmation dialog
 // (when it appears immediately) reports the remaining ticket count, and a remaining count
 // below the cost cancels the move instead of confirming it.
 void asst::RoguelikeBoskyPassageRoutingTaskPlugin::vertical_move_check()
@@ -450,6 +451,24 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::vertical_move_check()
                     << "| Custom v3: vertical marker matched on the battle victory screen (text=\"" << line.text
                     << "\"); returning to the ClickToDrops continuation.";
             Task.set_task_base("RoguelikeRoutingAction", theme + "@Roguelike@StageVerticalCheckFallback");
+            return;
+        }
+    }
+
+    // The marker text includes the guidance node label since v3.6.52, which is also
+    // the guidance screen title: when the Stages list is scanned inside guidance,
+    // the marker matches the title (the reason the label was removed in v3.6.35).
+    // Guidance-interior texts never appear on the outer map, so when they are
+    // present hand routing back to the guidance enter chain instead of the
+    // node-selection list, whatever the budget is.
+    for (const auto& line : *results_opt) {
+        if (line.text.find("オペレーター特別招集") != std::string::npos ||
+            line.text.find("使用可能な招集券がありません") != std::string::npos ||
+            line.text.find("燭火を点す") != std::string::npos || line.text.find("燭堂") != std::string::npos) {
+            LogInfo << __FUNCTION__
+                    << "| Custom v3: vertical marker matched inside guidance (text=\"" << line.text
+                    << "\"); returning to the guidance enter chain.";
+            Task.set_task_base("RoguelikeRoutingAction", theme + "@Roguelike@StageGuidanceEnter");
             return;
         }
     }
@@ -530,19 +549,17 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::vertical_move_check()
         Point click;
     };
 
-    // destination label -> (priority, kind); battle nodes add supply, re-entry nodes earn more
-    // tickets, encounters are a last resort. Anything else is not bought.
+    // destination label -> (priority, kind); only emergency battles, BoskyPassage
+    // re-entry, and guidance are bought (user decision 2026-12-10). Plain battle,
+    // safe house, and encounter labels under a badge are deliberately absent, so
+    // those badges log "no buyable destination label" and are not bought.
     const std::vector<std::tuple<std::string, int, std::string>> label_table = {
         { "緊急作戦", 1, "emergency" },
         { "紧急作战", 1, "emergency" },
-        { "作戦", 2, "combat" },
-        { "作战", 2, "combat" },
-        { "異境の入口", 3, "bosky_reentry" },
-        { "思维边界", 3, "bosky_reentry" },
-        { "安全な片隅", 4, "safehouse_reentry" },
-        { "安全的角落", 4, "safehouse_reentry" },
-        { "思わぬ遭遇", 5, "encounter" },
-        { "不期而遇", 5, "encounter" },
+        { "異境の入口", 2, "bosky_reentry" },
+        { "思维边界", 2, "bosky_reentry" },
+        { "燭火の導き", 3, "guidance" },
+        { "指点迷津", 3, "guidance" },
     };
 
     std::optional<Candidate> best;
