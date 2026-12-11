@@ -14,6 +14,7 @@ public:
 private:
     virtual bool _run() override;
     bool get_settlement_info(json::value& info, const cv::Mat& image);
+    bool is_settlement_page2();
     bool wait_for_whole_page();
     void save_img(const cv::Mat& image, const std::filesystem::path& path, std::string name);
 

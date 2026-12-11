@@ -43,9 +43,19 @@ bool asst::RoguelikeSettlementTaskPlugin::_run()
         save_img(ctrler()->get_image(), utils::path("achievement") / utils::path("roguelike"), "Page1");
     }
 
-    const auto& rect = Task.get("Roguelike@ClickToStartPoint")->specific_rect;
-    ctrler()->click(rect);
-    sleep(task->pre_delay);
+    // The defeat flow may already have advanced past settlement page 1
+    // before this plugin starts (extra ClickToStartPoint clicks while the
+    // page-1 header was still sliding in). Clicking again from page 2
+    // leaves to the theme top and the settlement record is lost, so only
+    // click when page 2 is not already showing.
+    if (is_settlement_page2()) {
+        LogInfo << __FUNCTION__ << "| Custom v3: already on settlement page 2, skipping the page-advance click.";
+    }
+    else {
+        const auto& rect = Task.get("Roguelike@ClickToStartPoint")->specific_rect;
+        ctrler()->click(rect);
+        sleep(task->pre_delay);
+    }
 
     if (!wait_for_whole_page()) {
         Log.error(__FUNCTION__, "wait for whole page failed");
@@ -130,6 +140,21 @@ bool asst::RoguelikeSettlementTaskPlugin::get_settlement_info(json::value& info,
     }
 
     return true;
+}
+
+bool asst::RoguelikeSettlementTaskPlugin::is_settlement_page2()
+{
+    // Bounded wait so a page 2 that is still sliding in is caught too.
+    // Page 1 never matches, so this only delays the advance click.
+    for (int retry = 0; retry < 6 && !need_exit(); ++retry) {
+        Matcher matcher(ctrler()->get_image());
+        matcher.set_task_info(m_config->get_theme() + "@RoguelikeSettlementConfirm");
+        if (matcher.analyze()) {
+            return true;
+        }
+        sleep(Config.get_options().task_delay);
+    }
+    return false;
 }
 
 bool asst::RoguelikeSettlementTaskPlugin::wait_for_whole_page()
