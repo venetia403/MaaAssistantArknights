@@ -461,6 +461,24 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::vertical_move_check()
         }
     }
 
+    // The marker also matches the copper-change confirmation screen shown after a
+    // floor transition (v19suitai4): a copper card description contains the
+    // BoskyPassage re-entry label in running text, the marker matched it, and the
+    // after-check list has no task that closes that screen, so routing exhausted
+    // its retries and the run errored. The screen title and the re-rolled marker
+    // never appear on the outer map, so hand routing back to the NextLevel
+    // continuation that closes it, whatever the budget is.
+    for (const auto& line : *results_opt) {
+        if (line.text.find("変化した通宝") != std::string::npos || line.text.find("振出済") != std::string::npos ||
+            line.text.find("变化的铜钱") != std::string::npos || line.text.find("已重掷") != std::string::npos) {
+            LogInfo << __FUNCTION__
+                    << "| Custom v3: vertical marker matched on the copper-change confirmation screen (text=\""
+                    << line.text << "\"); returning to the RandomPickAfterNextLevel continuation.";
+            Task.set_task_base("RoguelikeRoutingAction", theme + "@Roguelike@RandomPickAfterNextLevel");
+            return;
+        }
+    }
+
     // The marker text includes the guidance node label since v3.6.52, which is also
     // the guidance screen title: when the Stages list is scanned inside guidance,
     // the marker matches the title (the reason the label was removed in v3.6.35).
@@ -501,9 +519,13 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::vertical_move_check()
                 line.text.find("指点迷津中使用") != std::string::npos) {
                 toast_seen = true;
             }
-            if (line.text.find("緊急作戦") != std::string::npos || line.text.find("異境の入口") != std::string::npos ||
-                line.text.find("思わぬ遭遇") != std::string::npos || line.text.find("紧急作战") != std::string::npos ||
-                line.text.find("思维边界") != std::string::npos) {
+            // a genuine node label is short (about 95 px for five characters);
+            // the same words inside running text form a much wider OCR line
+            // (216 px in v19suitai4), so wide lines never count as labels
+            if (line.rect.width <= 140 &&
+                (line.text.find("緊急作戦") != std::string::npos || line.text.find("異境の入口") != std::string::npos ||
+                 line.text.find("思わぬ遭遇") != std::string::npos || line.text.find("紧急作战") != std::string::npos ||
+                 line.text.find("思维边界") != std::string::npos)) {
                 outer_label_seen = true;
             }
         }
@@ -640,6 +662,12 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::vertical_move_check()
             // the reserve-voucher toast sits at the top-right (x >= 1050) and its
             // guidance wording must never pair with a badge as a destination
             if (label.rect.x >= 1000 && label.rect.y < 200) {
+                continue;
+            }
+            // a genuine destination label is short (about 95 px for five
+            // characters); the same words inside running text form a much wider
+            // OCR line (216 px in v19suitai4) and must never pair with a badge
+            if (label.rect.width > 140) {
                 continue;
             }
             const int label_cx = label.rect.x + label.rect.width / 2;
