@@ -110,12 +110,18 @@ bool asst::RoguelikeBoskyPassageRoutingTaskPlugin::verify(const AsstMsg msg, con
                     << "| Custom v3: vertical move cancelled for insufficient tickets; budget cleared.";
         }
         else if (
-            task_view.ends_with("Roguelike@NextLevel") || task_view.ends_with("Roguelike@StageGuidanceEnter") ||
-            task_view.ends_with("Roguelike@StartExplore")) {
+            task_view.ends_with("Roguelike@StageGuidanceEnter") || task_view.ends_with("Roguelike@StartExplore") ||
+            task_view.ends_with("Roguelike@ClickRemainingCandleFlame")) {
             // custom v3: outer-map tasks end the visit, but never clear the vertical
             // budget. Leftover moves stay spendable on later outer-map selections
             // (consecutive moves, guidance/floor changes in between); only a refused
             // dialog (tickets below cost) or the per-run cap stops spending.
+            // NextLevel is deliberately absent: it also completes on encounter
+            // results inside the BoskyPassage (v18youke1d, v19suitai2), and clearing
+            // the flag there made vertical_move_check treat the bosky interior as
+            // the outer map and abandon the run. A stale flag left by a
+            // candlelight-exhausted exit is cleared by the outer-label check in
+            // vertical_move_check instead.
             m_in_bosky_passage = false;
         }
         return false;
@@ -473,6 +479,53 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::vertical_move_check()
         }
     }
 
+    // The marker also matches the reserve-voucher toast at the top-right, whose
+    // text contains the guidance label (v18youke1d, v19suitai2: inside the
+    // BoskyPassage the toast matched the marker, no buyable node was found, and
+    // routing switched to the outer-map list, which matched nothing on the bosky
+    // screen until the run abandoned). The theme roi excludes the toast area
+    // since v3.6.57, but keep the Core guard so a roi change cannot revive it:
+    // a toast line never counts as a destination label, and while the visit
+    // flag is set the return list is the bosky one, not the outer-map one.
+    // Outer-map node labels clear a stale visit flag (candlelight-exhausted
+    // exit passes no leave decision), so a genuine outer-map check is never
+    // diverted into bosky routing.
+    {
+        bool toast_seen = false;
+        bool outer_label_seen = false;
+        for (const auto& line : *results_opt) {
+            if (line.text.find("招集券を保留") != std::string::npos ||
+                line.text.find("保留しました") != std::string::npos ||
+                line.text.find("で使用してください") != std::string::npos ||
+                line.text.find("招募券已保留") != std::string::npos ||
+                line.text.find("指点迷津中使用") != std::string::npos) {
+                toast_seen = true;
+            }
+            if (line.text.find("緊急作戦") != std::string::npos || line.text.find("異境の入口") != std::string::npos ||
+                line.text.find("思わぬ遭遇") != std::string::npos || line.text.find("紧急作战") != std::string::npos ||
+                line.text.find("思维边界") != std::string::npos) {
+                outer_label_seen = true;
+            }
+        }
+        if (toast_seen) {
+            LogInfo << __FUNCTION__
+                    << "| Custom v3: reserve-voucher toast visible; it is not a vertical-move destination.";
+        }
+        if (m_in_bosky_passage && outer_label_seen) {
+            LogInfo << __FUNCTION__
+                    << "| Custom v3: outer-map labels visible with the BoskyPassage visit flag set; "
+                       "clearing the stale flag.";
+            m_in_bosky_passage = false;
+        }
+        if (m_in_bosky_passage) {
+            LogInfo << __FUNCTION__
+                    << "| Custom v3: vertical marker matched inside the BoskyPassage (toast=" << toast_seen
+                    << "); returning to bosky routing instead of the outer-map list.";
+            Task.set_task_base("RoguelikeRoutingAction", theme + "@Roguelike@Stages_boskyPassageDefault");
+            return;
+        }
+    }
+
     // The marker OCR also matches node labels visible under an already-open vertical-move
     // confirmation dialog (v17tianshi1i: remaining 0, the confirm task exhausted its
     // maxTimes, and the marker / routing action looped for 18 minutes under the dialog).
@@ -584,6 +637,11 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::vertical_move_check()
         const int badge_cy = badge.rect.y + badge.rect.height / 2;
         std::optional<Candidate> candidate;
         for (const auto& label : *results_opt) {
+            // the reserve-voucher toast sits at the top-right (x >= 1050) and its
+            // guidance wording must never pair with a badge as a destination
+            if (label.rect.x >= 1000 && label.rect.y < 200) {
+                continue;
+            }
             const int label_cx = label.rect.x + label.rect.width / 2;
             const int label_cy = label.rect.y + label.rect.height / 2;
             if (label_cy < badge_cy + 30 || label_cy > badge_cy + 130 || label_cx < badge_cx - 190 ||
