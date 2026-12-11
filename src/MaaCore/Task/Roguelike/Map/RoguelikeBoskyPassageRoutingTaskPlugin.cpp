@@ -111,7 +111,9 @@ bool asst::RoguelikeBoskyPassageRoutingTaskPlugin::verify(const AsstMsg msg, con
         }
         else if (
             task_view.ends_with("Roguelike@StageGuidanceEnter") || task_view.ends_with("Roguelike@StartExplore") ||
-            task_view.ends_with("Roguelike@ClickRemainingCandleFlame")) {
+            task_view.ends_with("Roguelike@ClickRemainingCandleFlame") ||
+            task_view.ends_with("Roguelike@RandomPickAfterNextLevel") ||
+            task_view.ends_with("Roguelike@CloseInterview")) {
             // custom v3: outer-map tasks end the visit, but never clear the vertical
             // budget. Leftover moves stay spendable on later outer-map selections
             // (consecutive moves, guidance/floor changes in between); only a refused
@@ -121,7 +123,10 @@ bool asst::RoguelikeBoskyPassageRoutingTaskPlugin::verify(const AsstMsg msg, con
             // the flag there made vertical_move_check treat the bosky interior as
             // the outer map and abandon the run. A stale flag left by a
             // candlelight-exhausted exit is cleared by the outer-label check in
-            // vertical_move_check instead.
+            // vertical_move_check instead. RandomPickAfterNextLevel and
+            // CloseInterview only complete on the floor-transition screens
+            // outside the visit (v19suitai2 15:24 exit path), so they clear
+            // the flag as well.
             m_in_bosky_passage = false;
         }
         return false;
@@ -521,11 +526,33 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::vertical_move_check()
             }
             // a genuine node label is short (about 95 px for five characters);
             // the same words inside running text form a much wider OCR line
-            // (216 px in v19suitai4), so wide lines never count as labels
+            // (216 px in v19suitai4), so wide lines never count as labels.
+            // Guidance / plain battle / trader labels count too (v19suitai2
+            // 15:24: the outer map showed only those, none of the three
+            // original labels, so the stale flag survived and bosky routing
+            // had no task that clicks a guidance node). The guidance wording
+            // also appears in the reserve-voucher toast, so a guidance line
+            // in the toast area (top-right) or carrying toast text never
+            // counts; the plain battle label is two characters, so only a
+            // narrow line counts (the victory screen is handled above).
+            const bool toast_line = line.text.find("招集券を保留") != std::string::npos ||
+                                    line.text.find("保留しました") != std::string::npos ||
+                                    line.text.find("で使用してください") != std::string::npos ||
+                                    line.text.find("招募券已保留") != std::string::npos ||
+                                    line.text.find("指点迷津中使用") != std::string::npos;
+            const bool guidance_label =
+                !toast_line && !(line.rect.x >= 1000 && line.rect.y < 200) &&
+                (line.text.find("燭火の導き") != std::string::npos || line.text.find("指点迷津") != std::string::npos);
+            const bool battle_label = line.rect.width <= 70 &&
+                                      (line.text.find("作戦") != std::string::npos ||
+                                       line.text.find("作战") != std::string::npos);
             if (line.rect.width <= 140 &&
-                (line.text.find("緊急作戦") != std::string::npos || line.text.find("異境の入口") != std::string::npos ||
-                 line.text.find("思わぬ遭遇") != std::string::npos || line.text.find("紧急作战") != std::string::npos ||
-                 line.text.find("思维边界") != std::string::npos)) {
+                (guidance_label || battle_label || line.text.find("緊急作戦") != std::string::npos ||
+                 line.text.find("異境の入口") != std::string::npos ||
+                 line.text.find("思わぬ遭遇") != std::string::npos ||
+                 line.text.find("怪しい旅商人") != std::string::npos ||
+                 line.text.find("紧急作战") != std::string::npos || line.text.find("思维边界") != std::string::npos ||
+                 line.text.find("旅行商人") != std::string::npos)) {
                 outer_label_seen = true;
             }
         }
