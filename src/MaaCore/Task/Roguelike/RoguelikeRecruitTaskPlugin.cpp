@@ -905,7 +905,12 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
             // profession word in the title cannot reclassify them.
             card.kind = VoucherKind::TempPromotion;
         }
-        else if (trimmed == "招集券") {
+        else if (trimmed == "招集券" || text.find("人員派遣書") != std::string::npos ||
+                 text.find("人员派遣书") != std::string::npos) {
+            // custom v3 (2026-12-11, v19suitai6): ｢上級人員派遣書｣ is the
+            // any-role voucher but its name contains no ｢招集券｣, so the
+            // card filter below dropped it; left as the last card it looped
+            // Gate->SelectVoucher->UseConfirm ~10 min until maxTimes.
             card.kind = VoucherKind::AnyRole;
         }
         else if (text.find("要塞協議招集券") != std::string::npos) {
@@ -940,7 +945,9 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
 
     std::vector<VoucherCard> cards;
     for (const auto& result : *results_opt) {
-        if (result.text.find("招集券") == std::string::npos) {
+        if (result.text.find("招集券") == std::string::npos &&
+            result.text.find("人員派遣書") == std::string::npos &&
+            result.text.find("人员派遣书") == std::string::npos) {
             continue;
         }
         VoucherCard card;
@@ -949,9 +956,8 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
         classify_voucher(result.text, card);
         cards.emplace_back(std::move(card));
     }
-    if (cards.empty()) {
-        LogInfo << __FUNCTION__ << "| Custom v3: no voucher cards on screen, nothing to click.";
-        return false;
+    if (!cards.empty()) {
+        m_guidance_no_card_streak = 0;
     }
     for (const auto& card : cards) {
         LogInfo << __FUNCTION__ << "| Custom v3: voucher card: " << card.text
@@ -1040,6 +1046,23 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
                 << "| Custom v3: guidance leave unverified after retries; handing back to the task chain.";
         return true;
     };
+
+    if (cards.empty()) {
+        // custom v3 (2026-12-11, v19suitai6): an unrecognized voucher name
+        // left cards empty while ｢使用する｣ stayed clickable, looping
+        // ~10 min until SelectVoucher maxTimes. The Gate OCR already
+        // confirmed the guidance screen, so repeated empties mean leave
+        // instead of idling (a truly empty screen matches NoVoucher first).
+        if (++m_guidance_no_card_streak >= 3) {
+            m_guidance_no_card_streak = 0;
+            LogWarn << __FUNCTION__
+                    << "| Custom v3: no recognized voucher cards 3 times in guidance; leaving.";
+            return leave_guidance("no_card_leave");
+        }
+        LogInfo << __FUNCTION__ << "| Custom v3: no voucher cards on screen (streak "
+                << m_guidance_no_card_streak << "), nothing to click.";
+        return false;
+    }
 
     // legacy behaviour, kept as the fallback for every case the order does not cover:
     // click the top-left card. In enforce mode at low hope the fallback must

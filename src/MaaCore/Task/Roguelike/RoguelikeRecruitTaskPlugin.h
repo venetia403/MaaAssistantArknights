@@ -81,6 +81,10 @@ private:
     bool m_last_voucher_any_role = false;
     int m_hope_at_voucher = -1;
     bool m_hope_hold_active = false;
+    // custom v3: consecutive guidance screens with no recognized voucher
+    // card; guards against an unrecognized voucher name looping
+    // Gate->SelectVoucher->UseConfirm until maxTimes (v19suitai6)
+    int m_guidance_no_card_streak = 0;
     // custom v3: reserve slot full outside guidance; only a hope-free
     // 4-star new recruit may be taken on this recruit screen
     bool m_reserve_full_fallthrough = false;
