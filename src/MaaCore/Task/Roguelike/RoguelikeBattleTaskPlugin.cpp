@@ -447,33 +447,75 @@ bool asst::RoguelikeBattleTaskPlugin::do_best_deploy()
         }
     }
     std::sort(deploy_plan_list.begin(), deploy_plan_list.end());
+
+    auto oper_available = [&](const DeployPlanInfo& plan) {
+        auto oper_it = std::ranges::find_if(m_cur_deployment_opers, [&](const auto& oper) {
+            return oper.role == plan.role && oper.name == plan.oper_name;
+        });
+        return oper_it != m_cur_deployment_opers.end() && oper_it->available;
+    };
+    auto tile_free = [&](const DeployPlanInfo& plan) {
+        return !m_used_tiles.contains(plan.placed) && !m_blacklist_location.contains(plan.placed);
+    };
+    auto deploy_plan_oper = [&](const DeployPlanInfo& plan) {
+        deploy_oper(plan.role, plan.oper_name, plan.placed, plan.direction);
+        battle::OperNameTag oper_tag { plan.role, plan.oper_name };
+        // 防止滑动丢失(有些物体比如鸟笼没有方向),点一下右下角费用那里
+        asst::BattleHelper::cancel_oper_selection();
+        // 开始计时
+        auto deployed_time = std::chrono::steady_clock::now();
+        m_deployed_time.insert_or_assign(oper_tag, deployed_time);
+        // 获取技能用法和使用次数
+        const auto& oper_info = RoguelikeRecruit.get_oper_info(m_config->get_theme(), oper_tag);
+        m_skill_usage[oper_tag] = oper_info.skill_usage;
+        m_skill_times[oper_tag] = oper_info.skill_times;
+        Log.trace("    best deploy is", plan.oper_name, "with rank", plan.rank);
+        m_cost_wait_oper.clear();
+        m_cost_wait_rank = -1;
+        m_cost_wait_since = {};
+        return true;
+    };
+
     for (const auto& deploy_plan : deploy_plan_list) {
-        if (!m_used_tiles.contains(deploy_plan.placed) &&
-            !m_blacklist_location.contains(deploy_plan.placed) /* 判断该位置是否已被占据 */) {
-            if (auto oper_it = std::ranges::find_if(
-                    m_cur_deployment_opers,
-                    [&](const auto& oper) {
-                        return oper.role == deploy_plan.role && oper.name == deploy_plan.oper_name;
-                    });
-                oper_it == m_cur_deployment_opers.end() || !oper_it->available) { // 等费
-                LogTrace << "    best deploy is" << deploy_plan.oper_name << "with rank" << deploy_plan.rank
-                         << "but now waiting for cost.";
-                return true;
-            }
-            deploy_oper(deploy_plan.role, deploy_plan.oper_name, deploy_plan.placed, deploy_plan.direction);
-            battle::OperNameTag oper_tag { deploy_plan.role, deploy_plan.oper_name };
-            // 防止滑动丢失(有些物体比如鸟笼没有方向),点一下右下角费用那里
-            asst::BattleHelper::cancel_oper_selection();
-            // 开始计时
-            auto deployed_time = std::chrono::steady_clock::now();
-            m_deployed_time.insert_or_assign(oper_tag, deployed_time);
-            // 获取技能用法和使用次数
-            const auto& oper_info = RoguelikeRecruit.get_oper_info(m_config->get_theme(), oper_tag);
-            m_skill_usage[oper_tag] = oper_info.skill_usage;
-            m_skill_times[oper_tag] = oper_info.skill_times;
-            Log.trace("    best deploy is", deploy_plan.oper_name, "with rank", deploy_plan.rank);
+        if (!tile_free(deploy_plan) /* 判断该位置是否已被占据 */) {
+            continue;
+        }
+        if (oper_available(deploy_plan)) {
+            return deploy_plan_oper(deploy_plan);
+        }
+        // 等费
+        LogTrace << "    best deploy is" << deploy_plan.oper_name << "with rank" << deploy_plan.rank
+                 << "but now waiting for cost.";
+        // custom v3: pre-battle adaptation (2026-12-22). A long cost wait on
+        // the best plan oper used to block every lower-rank deploy behind it
+        // (v25 floor-3 wipes: sequential 2-13 s waits, e.g. 剑·刀·矛 lost in
+        // 49 s with only 3 deploys). After 4 s of continuous waiting on the
+        // same oper, deploy the next affordable plan oper within rank +20
+        // instead; the waiting oper keeps its tile and deploys once cost
+        // allows. Short waits keep the original plan order untouched.
+        const auto now = std::chrono::steady_clock::now();
+        if (m_cost_wait_oper != deploy_plan.oper_name || m_cost_wait_rank != deploy_plan.rank) {
+            m_cost_wait_oper = deploy_plan.oper_name;
+            m_cost_wait_rank = deploy_plan.rank;
+            m_cost_wait_since = now;
             return true;
         }
+        if (now - m_cost_wait_since < std::chrono::seconds(4)) {
+            return true;
+        }
+        for (const auto& alt_plan : deploy_plan_list) {
+            if (alt_plan.rank <= deploy_plan.rank || alt_plan.rank > deploy_plan.rank + 20 ||
+                alt_plan.oper_name == deploy_plan.oper_name || !tile_free(alt_plan) ||
+                !oper_available(alt_plan)) {
+                continue;
+            }
+            LogInfo << __FUNCTION__ << "| Custom v3: cost-wait skip in" << m_stage_name << ":"
+                    << deploy_plan.oper_name << "rank" << deploy_plan.rank << "unaffordable for"
+                    << std::chrono::duration_cast<std::chrono::seconds>(now - m_cost_wait_since).count()
+                    << "s, deploying" << alt_plan.oper_name << "rank" << alt_plan.rank << "instead.";
+            return deploy_plan_oper(alt_plan);
+        }
+        return true;
     }
     return is_success;
 }
@@ -949,6 +991,9 @@ void asst::RoguelikeBattleTaskPlugin::clear()
     m_diaochang_missing_logged = false;
     m_diaochang_tasks_checked = false;
     m_diaochang_tasks_present = false;
+    m_cost_wait_oper.clear();
+    m_cost_wait_rank = -1;
+    m_cost_wait_since = {};
     m_homes_status.clear();
     m_blocking_for_home_index.clear();
     m_medic_for_home_index.clear();

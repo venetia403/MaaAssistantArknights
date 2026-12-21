@@ -146,6 +146,14 @@ protected:
     bool m_diaochang_missing_logged = false;
     bool m_diaochang_tasks_checked = false;
     bool m_diaochang_tasks_present = false;
+    // custom v3: pre-battle adaptation (2026-12-22). When the best deploy-plan
+    // oper stays unaffordable, do_best_deploy used to wait for cost and block
+    // every lower-rank deploy behind it; v25 floor-3 wipe battles showed
+    // sequential cost waits of 2-13 s while nothing else deployed. Track the
+    // waiting oper so a long wait can skip to the next affordable plan oper.
+    std::string m_cost_wait_oper;
+    int m_cost_wait_rank = -1;
+    std::chrono::steady_clock::time_point m_cost_wait_since {};
 
     struct HomeInfo
     {
