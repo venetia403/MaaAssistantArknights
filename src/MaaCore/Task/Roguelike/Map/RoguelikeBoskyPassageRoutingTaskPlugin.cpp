@@ -628,6 +628,29 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::vertical_move_check()
         }
     }
 
+    // custom v3 (2026-12-22): map specimen for shadow route evaluation.
+    // Every genuine outer-map check logs the visible node labels with their
+    // rects, so the audit collector can reconstruct the candidate set that
+    // was on screen at each node selection instead of guessing availability
+    // (shadow records were confidence=low without this). Record-only: no
+    // routing decision reads this line.
+    {
+        std::string specimen;
+        for (const auto& line : *results_opt) {
+            if (line.rect.width > 160 || line.text.empty()) {
+                continue;
+            }
+            if (!specimen.empty()) {
+                specimen += ";";
+            }
+            specimen += line.text + "@" + std::to_string(line.rect.x) + "," + std::to_string(line.rect.y) + "," +
+                        std::to_string(line.rect.width);
+        }
+        if (!specimen.empty()) {
+            LogInfo << __FUNCTION__ << "| Custom v3: map-specimen labels=" << specimen << ".";
+        }
+    }
+
     // a balance read from an earlier dialog in this visit: do not even open the dialog
     // when the move cannot be paid for
     if (m_vertical_tickets_known >= 0 && m_vertical_tickets_known < VerticalMoveTicketCost) {

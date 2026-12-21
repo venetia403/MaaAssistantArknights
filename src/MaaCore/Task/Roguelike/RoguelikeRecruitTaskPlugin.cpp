@@ -384,8 +384,18 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                     // even when they are not on the order list.
                     if (priority > 0 && m_in_guidance && char_opt->second.elite == 1) {
                         const auto& order = RoguelikeRecruit.get_guidance_voucher_order(m_config->get_theme());
+                        // custom v3 (2026-12-22): v25 analysis showed the
+                        // voucher-plan target absent from candidates in 4/5
+                        // runs, with the fallback taking a new mid-priority
+                        // recruit (芳汀/清流/白面鸮) instead of promoting an
+                        // owned elite 1 core; the only floor-3 breakthrough
+                        // had 4 elite 2 opers, the next best (3 elite 2)
+                        // still wiped. Extend the guidance promotion boost
+                        // to every owned elite 1 oper whose promote_priority
+                        // marks it as core-grade (>= 600), so guidance
+                        // vouchers build elite 2 count first.
                         if (std::ranges::find(order, oper_info.name) != order.cend() ||
-                            recruit_info.recruit_priority >= 1'885) {
+                            recruit_info.recruit_priority >= 1'885 || recruit_info.promote_priority >= 600) {
                             priority += 5'000;
                             LogInfo << __FUNCTION__
                                     << "| Custom v3: guidance promotion boost for ordered operator: "
