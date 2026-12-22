@@ -796,9 +796,15 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::vertical_move_check()
     // re-entry, and guidance are bought (user decision 2026-12-10). Plain battle,
     // safe house, and encounter labels under a badge are deliberately absent, so
     // those badges log "no buyable destination label" and are not bought.
+    // custom v3 (2026-12-22): guidance first. v28 thin-roster runs
+    // (youke/tianshi 3F wipes, E2 0-2) hit guidance only once and ended
+    // with hope unspent, while both suitai runs hit it twice and reached
+    // floor 5; held vouchers only convert inside guidance. Emergency was
+    // already demoted in the theme route order (v3.6.68), so buying an
+    // emergency battle ahead of guidance contradicted that policy.
     std::vector<std::tuple<std::string, int, std::string>> label_table = {
-        { "緊急作戦", 1, "emergency" },     { "紧急作战", 1, "emergency" },  { "異境の入口", 2, "bosky_reentry" },
-        { "思维边界", 2, "bosky_reentry" }, { "燭火の導き", 3, "guidance" }, { "指点迷津", 3, "guidance" },
+        { "燭火の導き", 1, "guidance" },    { "指点迷津", 1, "guidance" },  { "異境の入口", 2, "bosky_reentry" },
+        { "思维边界", 2, "bosky_reentry" }, { "緊急作戦", 3, "emergency" }, { "紧急作战", 3, "emergency" },
     };
     if (exclude_emergency) {
         // durability current <= 5 (read above): never buy an emergency battle;

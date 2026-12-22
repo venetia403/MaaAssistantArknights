@@ -1151,13 +1151,20 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
     }
     // promotion targets also include owned elite 1 operators from the high
     // recruit-priority band (1885+) even when they are not on the order list,
-    // so a carry recruited earlier is not stranded at elite 1
+    // so a carry recruited earlier is not stranded at elite 1.
+    // custom v3 (2026-12-22): align the planner with the recruit-screen
+    // guidance boost (promote_priority >= 600, cb8224a). The planner used
+    // the narrower band, so it spent a card intending a new recruit while
+    // an owned core-grade elite 1 of the same profession sat unpromoted;
+    // v28 youke/tianshi runs wiped on floor 3 with E2 0-2 while hope and
+    // vouchers went unconverted.
     for (const auto& [oper_name, oper_status] : team_opers) {
         if (oper_status.elite != 1 || std::ranges::find(order, oper_name) != order.cend()) {
             continue;
         }
-        const int recruit_priority = RoguelikeRecruit.get_oper_info(theme, oper_name).recruit_priority;
-        if (recruit_priority < 1'885) {
+        const auto& oper_recruit_info = RoguelikeRecruit.get_oper_info(theme, oper_name);
+        const int recruit_priority = oper_recruit_info.recruit_priority;
+        if (recruit_priority < 1'885 && oper_recruit_info.promote_priority < 600) {
             continue;
         }
         const battle::Role role = BattleData.get_first_role(oper_name);
@@ -1233,18 +1240,23 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
             planned_why = "use_temp_promotion_first";
         }
     }
-    // 1-2: priority classes first, promotion before new recruit
-    // 3: non-priority promotion, 4: any-role for a promotion nothing else
-    //    can serve, 5: non-priority new recruit.
+    // 1: priority-class promotion, 2: non-priority promotion,
+    // 3: any-role for a promotion nothing else can serve,
+    // 4: priority-class new recruit, 5: non-priority new recruit.
+    // custom v3 (2026-12-22): promotions of every class now precede new
+    // recruits. The old order spent hope on a priority-class new elite 1
+    // before promoting an owned non-priority core (medic/pioneer/warrior/
+    // tank), and v28 floor-3 wipes had E2 0-2 with core opers stranded at
+    // elite 1; when hope runs out mid-guidance it should already have
+    // bought elite 2 count. The any-role card is preserved for exactly
+    // this promotion use, so it too precedes new recruits.
     // Limited hold (user policy 2026-12-09): at depleted hope (<= threshold,
     // enforce mode) a priority-class voucher is not spent on a new recruit;
     // it is held for a later guidance once hope recovers. Promotions and
     // non-priority spending still proceed, so guidance only ends when
     // nothing but held priority vouchers remain.
     const bool hold_priority_new = hope_enforce && hope_low;
-    if (planned == nullptr &&
-        !plan_from_targets(promotion_targets, true, "use_nonany_for_priority_promotion") &&
-        (hold_priority_new || !plan_from_targets(new_targets, true, "use_nonany_for_priority_new")) &&
+    if (planned == nullptr && !plan_from_targets(promotion_targets, true, "use_nonany_for_priority_promotion") &&
         !plan_from_targets(promotion_targets, false, "use_nonany_for_promotion")) {
         if (!promotion_targets.empty()) {
             if (planned = best_any(); planned != nullptr) {
@@ -1252,7 +1264,8 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
                 planned_target = promotion_targets.front().name;
             }
         }
-        if (planned == nullptr) {
+        if (planned == nullptr &&
+            (hold_priority_new || !plan_from_targets(new_targets, true, "use_nonany_for_priority_new"))) {
             plan_from_targets(new_targets, false, "use_nonany_for_new");
         }
     }
