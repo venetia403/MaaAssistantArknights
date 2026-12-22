@@ -1,6 +1,7 @@
 #include "RoguelikeBoskyPassageRoutingTaskPlugin.h"
 
 #include <algorithm>
+#include <ranges>
 
 #include "Common/AsstTypes.h"
 #include "Config/TaskData.h"
@@ -650,6 +651,123 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::vertical_move_check()
             LogInfo << __FUNCTION__ << "| Custom v3: map-specimen labels=" << specimen << ".";
         }
     }
+    // custom v3 (2026-12-22): durability conservation on vertical moves.
+    // v25-v27 audit: every confirmed durability loss came from a leaking
+    // normal / boss battle, emergency battles lost 3 of 8 with no recorded
+    // durability loss, and runs entering a battle at durability 3 or below
+    // all died, so a low counter must not spend tickets buying an emergency
+    // battle. Read the header counter once, right after the map specimen so
+    // the audit collector can pair the two, with the same strict parse as
+    // RoguelikeShoppingTaskPlugin::yi_read_durability (detection OCR over the
+    // StageYiTraderDurability roi, never RegionOCRer / NumberOcrReplace).
+    // Unreadable means unknown and keeps the previous behavior (fail-open);
+    // at current <= 5 the emergency entries are dropped from label_table
+    // below, while BoskyPassage re-entry and guidance stay buyable.
+    bool exclude_emergency = false;
+    {
+        const std::string durability_task_name = theme + "@Roguelike@StageYiTraderDurability";
+        std::optional<std::pair<int, int>> durability;
+        if (Task.get(durability_task_name) == nullptr) {
+            LogWarn << __FUNCTION__ << "| Custom v3: durability task not found: " << durability_task_name
+                    << "; durability unknown, keeping previous vertical-move behavior.";
+        }
+        else {
+            const auto parse_counter = [](const std::string& text, int& current, int& maximum) {
+                const auto slash = text.find('/');
+                if (slash == std::string::npos) {
+                    return false;
+                }
+                const auto parse_side = [](const std::string& side) {
+                    int value = 0;
+                    bool any = false;
+                    for (const char c : side) {
+                        if (c >= '0' && c <= '9') {
+                            value = value * 10 + (c - '0');
+                            any = true;
+                        }
+                        else if (c != ' ') {
+                            return -1;
+                        }
+                    }
+                    return any ? value : -1;
+                };
+                current = parse_side(text.substr(0, slash));
+                maximum = parse_side(text.substr(slash + 1));
+                return current >= 0 && maximum >= 3 && maximum <= 40 && current <= maximum;
+            };
+
+            OCRer durability_analyzer(ctrler()->get_image());
+            durability_analyzer.set_task_info(durability_task_name);
+            // only normalize the two look-alikes that can appear in a genuine
+            // "<current>/<max>" read; never the shared NumberOcrReplace map
+            durability_analyzer.set_replace({ { "[Oo]", "0" }, { "／", "/" } });
+            const auto durability_opt = durability_analyzer.analyze();
+            if (!durability_opt) {
+                LogWarn << __FUNCTION__ << "| Custom v3: durability OCR found nothing in the header ROI; "
+                        << "durability unknown, keeping previous vertical-move behavior.";
+            }
+            else {
+                // detection splits the counter by color/size into separate
+                // boxes (see yi_read_durability): accept a slash form in one
+                // box first, otherwise the leftmost high-score bare number as
+                // current and the next one to its right as max. Unlike the Yi
+                // reader a split current below 3 is accepted here when a sane
+                // max box backs it, because current <= 5 is exactly the range
+                // this gate exists for.
+                struct DurabilityCandidate
+                {
+                    int value;
+                    int x;
+                };
+
+                std::vector<DurabilityCandidate> candidates;
+                for (const auto& result : *durability_opt) {
+                    int current = -1;
+                    int maximum = -1;
+                    if (parse_counter(result.text, current, maximum) && result.score >= 0.6) {
+                        durability = std::pair { current, maximum };
+                        break;
+                    }
+                    const std::string& text = result.text;
+                    const size_t begin = text.find_first_not_of(' ');
+                    const size_t end = text.find_last_not_of(' ');
+                    if (begin != std::string::npos && result.score >= 0.9 &&
+                        std::ranges::all_of(text.substr(begin, end - begin + 1), [](char c) {
+                            return c >= '0' && c <= '9';
+                        })) {
+                        candidates.push_back({ std::stoi(text.substr(begin, end - begin + 1)), result.rect.x });
+                    }
+                    else if (
+                        begin != std::string::npos && end == begin && (text[begin] == 'V' || text[begin] == 'v') &&
+                        result.score >= 0.7 && result.rect.x >= 160 && result.rect.x <= 200) {
+                        // a current value of 7 can read as "V" in the counter
+                        // position (field sample in yi_read_durability)
+                        candidates.push_back({ 7, result.rect.x });
+                    }
+                }
+                if (!durability && candidates.size() > 1) {
+                    std::ranges::sort(candidates, [](const DurabilityCandidate& lhs, const DurabilityCandidate& rhs) {
+                        return lhs.x < rhs.x;
+                    });
+                    const int current = candidates.front().value;
+                    const int maximum = candidates[1].value;
+                    if (current >= 0 && maximum >= 3 && maximum <= 40 && current <= maximum) {
+                        durability = std::pair { current, maximum };
+                    }
+                }
+                if (!durability) {
+                    LogWarn << __FUNCTION__
+                            << "| Custom v3: durability read rejected (format/score/sanity); "
+                               "durability unknown, keeping previous vertical-move behavior.";
+                }
+            }
+        }
+        if (durability) {
+            LogInfo << __FUNCTION__ << "| Custom v3: durability-specimen current=" << durability->first
+                    << " max=" << durability->second << ".";
+            exclude_emergency = durability->first <= 5;
+        }
+    }
 
     // a balance read from an earlier dialog in this visit: do not even open the dialog
     // when the move cannot be paid for
@@ -678,14 +796,18 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::vertical_move_check()
     // re-entry, and guidance are bought (user decision 2026-12-10). Plain battle,
     // safe house, and encounter labels under a badge are deliberately absent, so
     // those badges log "no buyable destination label" and are not bought.
-    const std::vector<std::tuple<std::string, int, std::string>> label_table = {
-        { "緊急作戦", 1, "emergency" },
-        { "紧急作战", 1, "emergency" },
-        { "異境の入口", 2, "bosky_reentry" },
-        { "思维边界", 2, "bosky_reentry" },
-        { "燭火の導き", 3, "guidance" },
-        { "指点迷津", 3, "guidance" },
+    std::vector<std::tuple<std::string, int, std::string>> label_table = {
+        { "緊急作戦", 1, "emergency" },     { "紧急作战", 1, "emergency" },  { "異境の入口", 2, "bosky_reentry" },
+        { "思维边界", 2, "bosky_reentry" }, { "燭火の導き", 3, "guidance" }, { "指点迷津", 3, "guidance" },
     };
+    if (exclude_emergency) {
+        // durability current <= 5 (read above): never buy an emergency battle;
+        // BoskyPassage re-entry and guidance remain buyable
+        std::erase_if(label_table, [](const auto& entry) { return std::get<2>(entry) == "emergency"; });
+        LogInfo << __FUNCTION__
+                << "| Custom v3: durability current <= 5; emergency vertical candidates excluded "
+                   "from this check.";
+    }
 
     std::optional<Candidate> best;
     for (const auto& badge : *results_opt) {
