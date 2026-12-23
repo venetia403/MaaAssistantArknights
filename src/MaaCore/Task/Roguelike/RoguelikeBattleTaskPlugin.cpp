@@ -493,6 +493,16 @@ bool asst::RoguelikeBattleTaskPlugin::do_best_deploy()
         // same oper, deploy the next affordable plan oper within rank +20
         // instead; the waiting oper keeps its tile and deploys once cost
         // allows. Short waits keep the original plan order untouched.
+        // custom v3: core-slot guard (2026-12-24). When the waiting oper is
+        // the rank-1 core slot (e.g. the reserved dealer tile in the final
+        // boss plan), a wide +20 window let cheap tokens and summons deploy
+        // first and spend the cost the core was saving for, delaying it
+        // further each time (v31 final boss: core deployed 5th / 3rd after
+        // token deploys, max_kills 26 and 8 of 104). Restrict the skip
+        // window to rank +6 while the core waits, so only near-core
+        // blockers / high-ground deploy ahead of it and cost accumulates
+        // toward the core. Other ranks keep the +20 window.
+        const int skip_window = deploy_plan.rank == 1 ? 6 : 20;
         const auto now = std::chrono::steady_clock::now();
         if (m_cost_wait_oper != deploy_plan.oper_name || m_cost_wait_rank != deploy_plan.rank) {
             m_cost_wait_oper = deploy_plan.oper_name;
@@ -504,7 +514,7 @@ bool asst::RoguelikeBattleTaskPlugin::do_best_deploy()
             return true;
         }
         for (const auto& alt_plan : deploy_plan_list) {
-            if (alt_plan.rank <= deploy_plan.rank || alt_plan.rank > deploy_plan.rank + 20 ||
+            if (alt_plan.rank <= deploy_plan.rank || alt_plan.rank > deploy_plan.rank + skip_window ||
                 alt_plan.oper_name == deploy_plan.oper_name || !tile_free(alt_plan) ||
                 !oper_available(alt_plan)) {
                 continue;
