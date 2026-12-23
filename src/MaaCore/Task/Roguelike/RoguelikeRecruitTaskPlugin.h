@@ -39,6 +39,11 @@ private:
     // custom v3: choose and click a recruitment voucher card in StageGuidance,
     // following the order list from the recruit config (see select_voucher_by_order)
     bool select_voucher_by_order();
+    // custom v3: probe the visible recruit candidates before reserving;
+    // true when a low-cost candidate (hope cost at most 1) or a temporary
+    // recruit flag is present, so the voucher is spent immediately.
+    // Unreadable screens return false (reserve as before).
+    bool probe_low_cost_candidate();
     // custom v3: read the profession out of a voucher card title (bracketed part preferred)
     battle::Role parse_voucher_role(const std::string& text) const;
     // custom v3: read the current/maximum hope counter by detection OCR over a
@@ -88,6 +93,14 @@ private:
     // custom v3: reserve slot full outside guidance; only a hope-free
     // 4-star new recruit may be taken on this recruit screen
     bool m_reserve_full_fallthrough = false;
+    // custom v3 (2026-12-23, user policy change): low-cost exception
+    // outside guidance; a visible candidate costing at most 1 hope
+    // (unowned 4-star or below, owned 4/5-star promotion) or a temporary
+    // recruit is taken immediately instead of reserving the voucher.
+    // m_temp_recruit_present records the temporary-recruit flag for the
+    // current screen (the flag has no per-oper attribution).
+    bool m_low_cost_exception = false;
+    bool m_temp_recruit_present = false;
     bool m_starts_complete = false; // 开局干员是否已经招募，阵容中必须有开局干员，没有前仅招募start干员或预备干员
     bool m_team_complete = false;   // 阵容是否完备，阵容完备前，仅招募key干员或预备干员
     // 指定的黑流策略；刷等级为空时 Core 推断为会飞三层的 burn 系策略

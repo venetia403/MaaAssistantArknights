@@ -90,6 +90,50 @@ std::unordered_set<std::string> asst::RoguelikeRecruitTaskPlugin::calculate_cond
     return opers;
 }
 
+bool asst::RoguelikeRecruitTaskPlugin::probe_low_cost_candidate()
+{
+    // Look at the visible candidates only; swiping here would disturb the
+    // reserve flow, and the full scan below re-reads every page anyway.
+    // A candidate counts when its hope cost outside guidance is at most 1:
+    // an unowned 4-star or below costs 0, promoting an owned 4/5-star
+    // costs 1. A temporary-recruit flag also counts (cost 0); the flag
+    // has no per-oper attribution, so the candidate filter admits unowned
+    // elite 2 candidates while it is present.
+    const auto image = ctrler()->get_image();
+
+    Matcher temp_analyzer(image);
+    temp_analyzer.set_task_info("Roguelike@TempRecruitFlag");
+    if (temp_analyzer.analyze().has_value()) {
+        LogInfo << __FUNCTION__ << "| Custom v3: low-cost probe: temporary recruit flag present.";
+        return true;
+    }
+
+    RoguelikeRecruitImageAnalyzer analyzer(image);
+    if (!analyzer.analyze()) {
+        LogInfo << __FUNCTION__ << "| Custom v3: low-cost probe: candidate list unreadable, reserve as before.";
+        return false;
+    }
+
+    const auto& chars_map = m_config->status().opers;
+    for (const auto& oper_info : analyzer.get_result()) {
+        const int rarity = BattleData.get_rarity(BattleData.get_first_role(oper_info.name), oper_info.name);
+        const auto owned_it = chars_map.find(oper_info.name);
+        const bool low_cost =
+            (owned_it == chars_map.end() && rarity <= 4 && oper_info.elite >= 1 &&
+             (oper_info.level >= 55 || oper_info.level == 0)) ||
+            (owned_it != chars_map.end() && (rarity == 4 || rarity == 5) && oper_info.elite == 2 &&
+             owned_it->second.elite == 1);
+        LogInfo << __FUNCTION__ << "| Custom v3: low-cost probe candidate: " << oper_info.name
+                << " owned=" << (owned_it != chars_map.end() ? 1 : 0) << " rarity=" << rarity
+                << " elite=" << oper_info.elite << " level=" << oper_info.level
+                << " low_cost=" << (low_cost ? 1 : 0) << ".";
+        if (low_cost) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool asst::RoguelikeRecruitTaskPlugin::_run()
 {
     LogTraceFunction;
@@ -103,6 +147,8 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
 
     ++m_recruit_count;
     m_reserve_full_fallthrough = false;
+    m_low_cost_exception = false;
+    m_temp_recruit_present = false;
 
     auto& theme = m_config->get_theme();
     auto mode = m_config->get_mode();
@@ -179,6 +225,16 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
         const bool guidance_exempt = mode == RoguelikeMode::Exp && m_in_guidance;
         if (guidance_exempt) {
             LogInfo << __FUNCTION__ << "| Custom v3: recruit inside StageGuidance, skip reserving.";
+        }
+        else if (mode == RoguelikeMode::Exp && probe_low_cost_candidate()) {
+            // custom v3 (2026-12-23, user policy change): low-cost
+            // exception. A visible candidate costing at most 1 hope, or a
+            // temporary recruit, is taken now instead of reserving; the
+            // candidate filter below suppresses everything else so hope
+            // discipline otherwise stays as decided on 2026-11-29.
+            m_low_cost_exception = true;
+            LogInfo << __FUNCTION__
+                    << "| Custom v3: low-cost exception, recruit immediately instead of reserving.";
         }
         else {
             bool ret = ProcessTask(*this, { "JieGarden@Roguelike@ReserveRecruitmentVoucher" }).run();
@@ -291,6 +347,7 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
     Matcher temp_recruit_analyzer(image);
     temp_recruit_analyzer.set_task_info("Roguelike@TempRecruitFlag");
     temp_recruit_exist = temp_recruit_analyzer.analyze().has_value();
+    m_temp_recruit_present = temp_recruit_exist;
     Log.trace(__FUNCTION__, "temp_recruit_exist", temp_recruit_exist);
 
     // 翻页找出所有候选干员
@@ -511,19 +568,30 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
             // guidance takes only an unowned 4-star (hope cost 0); every
             // other candidate, promotions included, is suppressed so hope
             // is not spent outside StageGuidance.
-            if (m_reserve_full_fallthrough && priority > 0) {
+            // custom v3 (2026-12-23): the low-cost exception widens the
+            // same filter to hope cost at most 1 (unowned 4-star or below,
+            // owned 4/5-star promotion) plus unowned elite 2 candidates
+            // while a temporary-recruit flag is present.
+            if ((m_reserve_full_fallthrough || m_low_cost_exception) && priority > 0) {
                 const bool owned = chars_map.contains(oper_info.name);
                 const int rarity = BattleData.get_rarity(BattleData.get_first_role(oper_info.name), oper_info.name);
-                if (owned || rarity != 4) {
-                    LogInfo << __FUNCTION__
-                            << "| Custom v3: reserve-full fall-through suppresses candidate: " << oper_info.name
-                            << " owned=" << (owned ? 1 : 0) << " rarity=" << rarity << ".";
+                const bool allowed =
+                    m_reserve_full_fallthrough
+                        ? (!owned && rarity == 4)
+                        : ((!owned && rarity <= 4) || (owned && (rarity == 4 || rarity == 5)) ||
+                           (m_temp_recruit_present && !owned && oper_info.elite == 2));
+                if (!allowed) {
+                    LogInfo << __FUNCTION__ << "| Custom v3: "
+                            << (m_reserve_full_fallthrough ? "reserve-full fall-through" : "low-cost exception")
+                            << " suppresses candidate: " << oper_info.name << " owned=" << (owned ? 1 : 0)
+                            << " rarity=" << rarity << ".";
                     priority = 0;
                 }
                 else {
-                    LogInfo << __FUNCTION__
-                            << "| Custom v3: reserve-full fall-through allows hope-free 4-star: " << oper_info.name
-                            << ".";
+                    LogInfo << __FUNCTION__ << "| Custom v3: "
+                            << (m_reserve_full_fallthrough ? "reserve-full fall-through" : "low-cost exception")
+                            << " allows candidate: " << oper_info.name << " owned=" << (owned ? 1 : 0)
+                            << " rarity=" << rarity << ".";
                 }
             }
 
@@ -631,6 +699,18 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
             LogWarn << __FUNCTION__
                     << "| Custom v3: hope hold: no promotion candidate selectable; "
                        "leaving the guidance recruit screen without a new recruit.";
+        }
+        if (m_low_cost_exception) {
+            // The probe saw a low-cost candidate but the full scan found
+            // none selectable (priority filters); reserve the voucher
+            // after all so it is not lost by leaving the screen.
+            const bool reserved = ProcessTask(*this, { "JieGarden@Roguelike@ReserveRecruitmentVoucher" }).run();
+            LogInfo << __FUNCTION__
+                    << "| Custom v3: low-cost exception found no selectable candidate; reserve retry "
+                    << (reserved ? "succeeded" : "failed") << ".";
+            if (reserved) {
+                ++m_reserve_count;
+            }
         }
         Log.trace(__FUNCTION__, "| Did not choose oper");
         return true;
@@ -1335,6 +1415,8 @@ void asst::RoguelikeRecruitTaskPlugin::reset_in_run_variables()
     m_hope_at_voucher = -1;
     m_hope_hold_active = false;
     m_reserve_full_fallthrough = false;
+    m_low_cost_exception = false;
+    m_temp_recruit_present = false;
     m_starts_complete = false;
     m_team_complete = false;
     m_config->reset_start_oper_index();
