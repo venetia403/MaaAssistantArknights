@@ -1,6 +1,7 @@
 #include "RoguelikeBoskyPassageRoutingTaskPlugin.h"
 
 #include <algorithm>
+#include <limits>
 #include <ranges>
 
 #include "Common/AsstTypes.h"
@@ -815,6 +816,24 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::vertical_move_check()
                    "from this check.";
     }
 
+    // custom v3 (2026-12-23): shadow classification of badges with no buyable
+    // destination, record-only. The 2026-12-10 decision (plain battle, safe
+    // house, and encounter are not bought) is unchanged; this only logs which
+    // destination each unbuyable badge belonged to, so the gain/loss of ever
+    // widening the purchase set can be measured from the audit log instead of
+    // guessed. Emergency comes first because its label contains the plain
+    // battle label; an emergency badge only reaches the shadow log when the
+    // durability gate above excluded it, which the kind name records.
+    const std::vector<std::pair<std::string, std::string>> shadow_table = {
+        { "緊急作戦", "emergency" },     { "紧急作战", "emergency" },   { "作戦", "combat" },
+        { "作战", "combat" },            { "思わぬ遭遇", "encounter" }, { "不期而遇", "encounter" },
+        { "安全な片隅", "safehouse" },   { "安全屋", "safehouse" },     { "願うままに", "boons" },
+        { "得偿所愿", "boons" },         { "怪しい旅商人", "trader" },  { "旅行商人", "trader" },
+        { "行商", "trader" },            { "先ゆく者", "transport" },   { "先行一步", "transport" },
+        { "失い得る", "prophecy" },      { "失与得", "prophecy" },      { "隘路の衝突", "confrontation" },
+        { "狭路相逢", "confrontation" }, { "邪気払い", "dreadful" },    { "驱邪", "dreadful" },
+    };
+
     std::optional<Candidate> best;
     for (const auto& badge : *results_opt) {
         // the badge is a small pill reading x3 next to a ticket icon; OCR may keep the
@@ -836,6 +855,13 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::vertical_move_check()
         const int badge_cx = badge.rect.x + badge.rect.width / 2;
         const int badge_cy = badge.rect.y + badge.rect.height / 2;
         std::optional<Candidate> candidate;
+        // nearest adjacent label for the shadow log; the genuine destination
+        // label sits almost straight below the badge (about badge_cy + 70 in
+        // the v29 specimens), while icon garble and decoration in the same
+        // geometry window sit far to the side
+        std::string shadow_kind = "unknown";
+        std::string shadow_label;
+        int shadow_dist = std::numeric_limits<int>::max();
         for (const auto& label : *results_opt) {
             // the reserve-voucher toast sits at the top-right (x >= 1050) and its
             // guidance wording must never pair with a badge as a destination
@@ -853,6 +879,27 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::vertical_move_check()
             if (label_cy < badge_cy + 30 || label_cy > badge_cy + 130 || label_cx < badge_cx - 190 ||
                 label_cx > badge_cx + 90) {
                 continue;
+            }
+            // shadow tracking uses the same geometry window as the buyable
+            // pairing; badge texts themselves are never destination labels
+            if (!label.text.empty() && label.text != "3" && label.text.find("×3") == std::string::npos &&
+                label.text.find("x3") == std::string::npos && label.text.find("X3") == std::string::npos &&
+                label.text.find("✕3") == std::string::npos) {
+                const int dx = label_cx - badge_cx;
+                const int dy = label_cy - (badge_cy + 70);
+                const int dist = dx * dx + dy * dy;
+                if (dist < shadow_dist) {
+                    shadow_dist = dist;
+                    shadow_label = label.text;
+                    shadow_kind = "unknown";
+                    for (const auto& [needle, kind] : shadow_table) {
+                        if (label.text.find(needle) == std::string::npos) {
+                            continue;
+                        }
+                        shadow_kind = (kind == "emergency" && exclude_emergency) ? "emergency_excluded" : kind;
+                        break;
+                    }
+                }
             }
             for (const auto& [needle, priority, kind] : label_table) {
                 if (label.text.find(needle) == std::string::npos) {
@@ -876,6 +923,9 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::vertical_move_check()
         else {
             LogInfo << __FUNCTION__ << "| Custom v3: vertical badge at [" << badge.rect.x << ", " << badge.rect.y
                     << "] has no buyable destination label; not buying.";
+            // record-only: no purchase, click, or budget change follows from this line
+            LogInfo << __FUNCTION__ << "| Custom v3: vertical shadow candidate kind=" + shadow_kind + " label=\"" +
+                           shadow_label + "\" would_buy=0 (record only).";
         }
     }
 
