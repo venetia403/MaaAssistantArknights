@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <map>
 #include <ranges>
 
 #include "Common/AsstTypes.h"
@@ -45,6 +46,7 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::reset_in_run_variables()
     // custom v3: restart the BoskyPassage entry count for the new run
     m_bosky_entry_count = 0;
     m_in_bosky_passage = false;
+    m_bosky_step_count = 0;
     m_vertical_budget = 0;
     m_vertical_total = 0;
     m_vertical_check_pending = false;
@@ -72,6 +74,12 @@ bool asst::RoguelikeBoskyPassageRoutingTaskPlugin::verify(const AsstMsg msg, con
             if (!m_in_bosky_passage) {
                 m_in_bosky_passage = true;
                 ++m_bosky_entry_count;
+                m_bosky_step_count = 0;
+                // custom v3: record-only specimen line (2026-12-24). The audit
+                // collector attributes encounter choices and resource deltas to
+                // this visit by timestamp between entry and exit specimens.
+                LogInfo << __FUNCTION__ << "| Custom v3: bosky-specimen entry=" << m_bosky_entry_count
+                        << " event=enter";
                 LogInfo << __FUNCTION__ << "| Custom v3: BoskyPassage entry #" << m_bosky_entry_count
                         << " in this run; Disaster node is "
                         << (m_bosky_entry_count >= DisasterMinEntryCount ? "enabled" : "excluded")
@@ -94,6 +102,8 @@ bool asst::RoguelikeBoskyPassageRoutingTaskPlugin::verify(const AsstMsg msg, con
             // marker task in Stages_default spends it before guidance is reached.
             if (m_in_bosky_passage) {
                 m_in_bosky_passage = false;
+                LogInfo << __FUNCTION__ << "| Custom v3: bosky-specimen entry=" << m_bosky_entry_count
+                        << " event=exit steps=" << m_bosky_step_count << " reason=confirm_leave";
                 if (m_vertical_budget < VerticalMovesPerBoskyExit) {
                     m_vertical_budget = VerticalMovesPerBoskyExit;
                 }
@@ -129,6 +139,10 @@ bool asst::RoguelikeBoskyPassageRoutingTaskPlugin::verify(const AsstMsg msg, con
             // CloseInterview only complete on the floor-transition screens
             // outside the visit (v19suitai2 15:24 exit path), so they clear
             // the flag as well.
+            if (m_in_bosky_passage) {
+                LogInfo << __FUNCTION__ << "| Custom v3: bosky-specimen entry=" << m_bosky_entry_count
+                        << " event=exit steps=" << m_bosky_step_count << " reason=outer_task";
+            }
             m_in_bosky_passage = false;
         }
         return false;
@@ -310,6 +324,32 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::bosky_decide_and_click(
 
     Log.info(__FUNCTION__, "| deciding and clicking a bosky passage node");
 
+    // custom v3: record-only specimen of the candidate set at this decision
+    // (2026-12-24). Counts every open unvisited node by type, including types
+    // the priority order never selects (e.g. an excluded Disaster node), so
+    // the audit can tell "not offered" from "offered but not chosen". The
+    // decision below is unchanged.
+    std::string specimen_candidates;
+    {
+        std::map<std::string, int> counts;
+        for (const size_t idx : RoguelikeBoskyPassageMap::get_instance().get_open_unvisited_nodes()) {
+            ++counts[type2name(RoguelikeBoskyPassageMap::get_instance().get_node_type(idx))];
+        }
+        for (const auto& [name, count] : counts) {
+            if (!specimen_candidates.empty()) {
+                specimen_candidates += ",";
+            }
+            specimen_candidates += name + ":" + std::to_string(count);
+        }
+    }
+    std::string specimen_priority;
+    for (const auto& node_type : priority_order) {
+        if (!specimen_priority.empty()) {
+            specimen_priority += ",";
+        }
+        specimen_priority += type2name(node_type);
+    }
+
     size_t chosen = 0;
     bool found = false;
 
@@ -326,6 +366,10 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::bosky_decide_and_click(
 
     if (!found) {
         Log.info(__FUNCTION__, "| no open unvisited nodes available");
+        LogInfo << __FUNCTION__ << "| Custom v3: bosky-specimen entry=" << m_bosky_entry_count
+                << " event=leave steps=" << m_bosky_step_count << " candidates={" << specimen_candidates
+                << "} priority=[" << specimen_priority << "] map_nodes="
+                << RoguelikeBoskyPassageMap::get_instance().size();
         // custom v3: this decision leaves the BoskyPassage, so the current visit is over
         m_in_bosky_passage = false;
         if (m_vertical_budget < VerticalMovesPerBoskyExit) {
@@ -342,6 +386,19 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::bosky_decide_and_click(
     RoguelikeNodeType node_type = RoguelikeBoskyPassageMap::get_instance().get_node_type(chosen);
 
     Log.info(__FUNCTION__, "| chosen node:", chosen, "(", gx, ",", gy, ") type:", type2name(node_type));
+
+    ++m_bosky_step_count;
+    int specimen_rank = -1;
+    for (size_t i = 0; i < priority_order.size(); ++i) {
+        if (priority_order[i] == node_type) {
+            specimen_rank = static_cast<int>(i);
+            break;
+        }
+    }
+    LogInfo << __FUNCTION__ << "| Custom v3: bosky-specimen entry=" << m_bosky_entry_count
+            << " event=step step=" << m_bosky_step_count << " chosen=" << type2name(node_type) << "(" << gx << ","
+            << gy << ") rank=" << specimen_rank << " candidates={" << specimen_candidates << "} priority=["
+            << specimen_priority << "] map_nodes=" << RoguelikeBoskyPassageMap::get_instance().size();
 
     // 点击节点中心
     auto [px, py] = RoguelikeBoskyPassageMap::get_instance().get_node_pixel(

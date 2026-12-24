@@ -45,6 +45,9 @@ private:
     static constexpr int DisasterMinEntryCount = 3;
     mutable int m_bosky_entry_count = 0;
     mutable bool m_in_bosky_passage = false;
+    // custom v3: record-only specimen counters for the current visit (2026-12-24).
+    // Steps are routing decisions inside the visit; they never affect the decision.
+    mutable int m_bosky_step_count = 0;
 
     // custom v3: vertical movement budget. Armed with two moves when a BoskyPassage visit is
     // entered (tickets are earned inside, then spent on outer-map selections, consecutively
