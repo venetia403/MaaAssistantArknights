@@ -484,8 +484,23 @@ bool asst::RoguelikeBattleTaskPlugin::do_best_deploy()
             return deploy_plan_oper(deploy_plan);
         }
         // 等费
+        // custom v3: selection-stall recovery (2026-12-26). While a deployed
+        // oper stays selected on the battlefield, every deployment-bar oper
+        // reports available=false, so this branch waits for cost forever and
+        // the cost-wait skip below never fires either (v36tianshi2 floor-4:
+        // 323 s of waiting with cost OCR climbing in slow motion, released
+        // only when a skill use deselected). Log cost and the available
+        // count so the stall is auditable, and if the wait exceeds 10 s with
+        // no available oper at all, re-run cancel_oper_selection() once per
+        // 10 s window. A plain unaffordable wait also has zero available
+        // opers, but the cancel click is the same harmless top-bar click
+        // already issued after every deploy.
+        const auto available_count = std::ranges::count_if(m_cur_deployment_opers, [](const auto& oper) {
+            return oper.available;
+        });
         LogTrace << "    best deploy is" << deploy_plan.oper_name << "with rank" << deploy_plan.rank
-                 << "but now waiting for cost.";
+                 << "but now waiting for cost. cost" << m_cost << "available" << available_count << "/"
+                 << m_cur_deployment_opers.size() << ".";
         // custom v3: pre-battle adaptation (2026-12-22). A long cost wait on
         // the best plan oper used to block every lower-rank deploy behind it
         // (v25 floor-3 wipes: sequential 2-13 s waits, e.g. 剑·刀·矛 lost in
@@ -524,6 +539,20 @@ bool asst::RoguelikeBattleTaskPlugin::do_best_deploy()
                     << std::chrono::duration_cast<std::chrono::seconds>(now - m_cost_wait_since).count()
                     << "s, deploying" << alt_plan.oper_name << "rank" << alt_plan.rank << "instead.";
             return deploy_plan_oper(alt_plan);
+        }
+        // custom v3: selection-stall recovery (2026-12-26). No affordable
+        // alternative either; if nobody on the bar is available after a
+        // 10 s wait, suspect a stuck battlefield selection and cancel it.
+        // Resetting the wait timer bounds this to one cancel per 10 s and
+        // re-arms the 4 s skip check once availability comes back.
+        if (available_count == 0 && now - m_cost_wait_since >= std::chrono::seconds(10)) {
+            LogInfo << __FUNCTION__ << "| Custom v3: selection stall suspected in" << m_stage_name << ":"
+                    << deploy_plan.oper_name << "rank" << deploy_plan.rank << "waiting for"
+                    << std::chrono::duration_cast<std::chrono::seconds>(now - m_cost_wait_since).count()
+                    << "s with cost" << m_cost << "and 0/" << m_cur_deployment_opers.size()
+                    << "available; cancelling oper selection.";
+            asst::BattleHelper::cancel_oper_selection();
+            m_cost_wait_since = now;
         }
         return true;
     }
