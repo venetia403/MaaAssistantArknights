@@ -47,8 +47,21 @@ bool asst::RoguelikeRecruitTaskPlugin::verify(AsstMsg msg, const json::value& de
                 << "| Custom v3: initial recruit gate cleared by NextLevel fallback (EnterAfterRecruit not seen).";
     }
     // custom v3: track whether we are inside StageGuidance (指点迷津);
-    // recruits there are exempt from reserving
-    if (task_view.ends_with("Roguelike@StageGuidanceEnter")) {
+    // recruits there are exempt from reserving. The guidance gate screen
+    // (オペレーター特別招集) can also be reached without StageGuidanceEnter,
+    // e.g. from the 烛堂 encounter option 燭火を点す or the 布下阵法 special
+    // recruit, which go JudgeOption -> IntroConfirm -> Gate. Without this,
+    // m_in_guidance stayed false there and the recruit plugin tried to
+    // reserve the guidance voucher instead of spending it, failing with
+    // "reserve unavailable" and restricting new recruits to hope-free
+    // 4-stars (v36 suitai1/suitai4/tianshi4). The gate OCR text only
+    // appears on the guidance screen, so it is a safe marker.
+    if (task_view.ends_with("Roguelike@StageGuidanceEnter") ||
+        task_view.ends_with("Roguelike@StageGuidanceGate") ||
+        task_view.ends_with("Roguelike@StageGuidanceSelectVoucher")) {
+        if (!m_in_guidance) {
+            LogInfo << __FUNCTION__ << "| Custom v3: guidance context entered via " << task << ".";
+        }
         m_in_guidance = true;
     }
     else if (
