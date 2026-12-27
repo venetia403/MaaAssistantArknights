@@ -473,6 +473,7 @@ bool asst::RoguelikeBattleTaskPlugin::do_best_deploy()
         m_cost_wait_oper.clear();
         m_cost_wait_rank = -1;
         m_cost_wait_since = {};
+        m_selection_stall_cancels = 0;
         return true;
     };
 
@@ -501,6 +502,10 @@ bool asst::RoguelikeBattleTaskPlugin::do_best_deploy()
         LogTrace << "    best deploy is" << deploy_plan.oper_name << "with rank" << deploy_plan.rank
                  << "but now waiting for cost. cost" << m_cost << "available" << available_count << "/"
                  << m_cur_deployment_opers.size() << ".";
+        if (available_count > 0) {
+            // bar is bright again: any stuck selection has cleared
+            m_selection_stall_cancels = 0;
+        }
         // custom v3: pre-battle adaptation (2026-12-22). A long cost wait on
         // the best plan oper used to block every lower-rank deploy behind it
         // (v25 floor-3 wipes: sequential 2-13 s waits, e.g. 剑·刀·矛 lost in
@@ -546,12 +551,31 @@ bool asst::RoguelikeBattleTaskPlugin::do_best_deploy()
         // Resetting the wait timer bounds this to one cancel per 10 s and
         // re-arms the 4 s skip check once availability comes back.
         if (available_count == 0 && now - m_cost_wait_since >= std::chrono::seconds(10)) {
+            ++m_selection_stall_cancels;
             LogInfo << __FUNCTION__ << "| Custom v3: selection stall suspected in" << m_stage_name << ":"
                     << deploy_plan.oper_name << "rank" << deploy_plan.rank << "waiting for"
                     << std::chrono::duration_cast<std::chrono::seconds>(now - m_cost_wait_since).count()
                     << "s with cost" << m_cost << "and 0/" << m_cur_deployment_opers.size()
-                    << "available; cancelling oper selection.";
+                    << "available; cancelling oper selection (attempt" << m_selection_stall_cancels << ").";
             asst::BattleHelper::cancel_oper_selection();
+            // custom v3: cancel escalation (2026-12-28). The top-bar cancel
+            // click (636, 9) did not deselect in v38tianshi3 识文: it fired
+            // every 10 s for 503 s while available stayed 0/6 and cost
+            // climbed to the cap, so only 2 opers ever deployed. The waiting
+            // oper is on the deployment bar; the stuck selection is a
+            // deployed oper left selected after use_skill / deploy. From
+            // the second ineffective cancel on, also click the battlefield
+            // centre, which deselects via an empty tile, then cancel again.
+            // Worst case the centre click selects another deployed oper,
+            // whose panel the following cancel click then closes; either
+            // way the bar must brighten again for deploys to resume.
+            if (m_selection_stall_cancels >= 2) {
+                LogInfo << __FUNCTION__ << "| Custom v3: selection stall persists in" << m_stage_name
+                        << "; clicking battlefield centre to force deselect.";
+                ctrler()->click(Rect(630, 290, 20, 20));
+                sleep(500);
+                asst::BattleHelper::cancel_oper_selection();
+            }
             m_cost_wait_since = now;
         }
         return true;

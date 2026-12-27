@@ -154,6 +154,12 @@ protected:
     std::string m_cost_wait_oper;
     int m_cost_wait_rank = -1;
     std::chrono::steady_clock::time_point m_cost_wait_since {};
+    // custom v3: selection-stall cancel escalation (2026-12-28). Count of
+    // consecutive stall cancels without a successful deploy in between;
+    // from the second cancel on, do_best_deploy also clicks the battlefield
+    // centre because the top-bar cancel click alone did not deselect
+    // (v38tianshi3 识文: 50+ cancels, available stayed 0/6 for 503 s).
+    int m_selection_stall_cancels = 0;
 
     struct HomeInfo
     {
