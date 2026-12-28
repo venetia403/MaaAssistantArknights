@@ -46,6 +46,22 @@ bool asst::RoguelikeCoppersTaskPlugin::verify(AsstMsg msg, const json::value& de
         m_run_mode = CoppersTaskRunMode::PICKUP;
         Log.info(__FUNCTION__, "| plugin activated for PICKUP mode");
     }
+    // custom v3 (2026-12-28, user decision): coin shadow recording.
+    // These screens are handled by theme tasks; the plugin only logs
+    // that the event happened (copper names are not read on them) and
+    // the theme task then runs exactly as before.
+    else if (task_name.ends_with("Roguelike@StageYiExchangeCancel")) {
+        m_run_mode = CoppersTaskRunMode::SHADOW;
+        m_shadow_event = "yi-exchange-abandon";
+    }
+    else if (task_name.ends_with("Roguelike@CoppersRecastResult")) {
+        m_run_mode = CoppersTaskRunMode::SHADOW;
+        m_shadow_event = "recast-result";
+    }
+    else if (task_name.ends_with("Roguelike@StageGuidanceCoinChangeClose")) {
+        m_run_mode = CoppersTaskRunMode::SHADOW;
+        m_shadow_event = "coin-change-dialog";
+    }
     else {
         return false; // 不支持的任务类型
     }
@@ -83,6 +99,13 @@ bool asst::RoguelikeCoppersTaskPlugin::_run()
     case CoppersTaskRunMode::EXCHANGE:
         result = handle_exchange_mode();
         break;
+    case CoppersTaskRunMode::SHADOW:
+        // custom v3: record only; the theme task that triggered this
+        // runs unchanged after the plugin returns.
+        LogInfo << __FUNCTION__ << "| Custom v3: coin-shadow event=" << m_shadow_event
+                << " names=unreadable (shadow recording only, behaviour unchanged).";
+        result = CopperTaskResult::SUCCESS;
+        break;
     }
 
     // 执行完成后重置变量
@@ -107,6 +130,8 @@ asst::CopperTaskResult asst::RoguelikeCoppersTaskPlugin::handle_pickup_mode()
     RoguelikeCoppersAnalyzer analyzer(image);
     if (!analyzer.analyze_pickup()) {
         LogError << __FUNCTION__ << "| no coppers recognized for pickup";
+        LogInfo << __FUNCTION__
+                << "| Custom v3: coin-shadow pickup candidates=unreadable selected=none (recognition failed).";
         return CopperTaskResult::FAILED;
     }
 
@@ -164,6 +189,18 @@ asst::CopperTaskResult asst::RoguelikeCoppersTaskPlugin::handle_pickup_mode()
     LogInfo << __FUNCTION__ << "| selecting copper: " << max_pickup_it->first.name
             << " with priority:" << max_pickup_it->first.pickup_priority;
 
+    // custom v3 (2026-12-28): coin shadow recording, one countable
+    // line per pickup screen. Behaviour unchanged.
+    {
+        std::string candidates;
+        for (const auto& detection : detections) {
+            candidates += (candidates.empty() ? "" : ",") + detection.name;
+        }
+        LogInfo << __FUNCTION__ << "| Custom v3: coin-shadow pickup candidates=[" << candidates
+                << "] selected=" << max_pickup_it->first.name
+                << " pickup_priority=" << max_pickup_it->first.pickup_priority << ".";
+    }
+
     // 点击选择的最优通宝
     ctrler()->click(max_pickup_it->second);
 
@@ -195,6 +232,7 @@ asst::CopperTaskResult asst::RoguelikeCoppersTaskPlugin::handle_exchange_mode()
     RoguelikeCoppersAnalyzer left_analyzer(image);
     if (!left_analyzer.analyze_column(RoguelikeCoppersAnalyzer::ColumnRole::Leftmost, false)) {
         LogInfo << __FUNCTION__ << "| left column copper recognition failed, skipping exchange";
+        LogInfo << __FUNCTION__ << "| Custom v3: coin-shadow exchange new=unreadable decision=skip reason=left-column-unreadable.";
         // 直接进入next，放弃交换
         return CopperTaskResult::SKIPPED;
     }
@@ -202,6 +240,7 @@ asst::CopperTaskResult asst::RoguelikeCoppersTaskPlugin::handle_exchange_mode()
     const auto& left_detections = left_analyzer.get_detections();
     if (left_detections.empty()) {
         LogInfo << __FUNCTION__ << "| left column is empty, skipping exchange";
+        LogInfo << __FUNCTION__ << "| Custom v3: coin-shadow exchange new=none decision=skip reason=left-column-empty.";
         // 直接进入next，放弃交换
         return CopperTaskResult::SKIPPED;
     }
@@ -359,6 +398,8 @@ asst::CopperTaskResult asst::RoguelikeCoppersTaskPlugin::handle_exchange_mode()
     // 检查是否找到任何现有通宝
     if (m_copper_list.empty()) {
         LogError << __FUNCTION__ << "| no coppers found in list for comparison";
+        LogInfo << __FUNCTION__ << "| Custom v3: coin-shadow exchange new=" << m_new_copper.name
+                << " box_count=0 decision=skip reason=no-existing-coppers.";
         // 直接进入next，放弃交换
         return CopperTaskResult::SKIPPED;
     }
@@ -372,16 +413,31 @@ asst::CopperTaskResult asst::RoguelikeCoppersTaskPlugin::handle_exchange_mode()
         return a.get_copper_discard_priority() < b.get_copper_discard_priority();
     });
 
+    // custom v3 (2026-12-28): coin shadow recording. One countable
+    // line with the full box composition as scanned, so audits can
+    // reconstruct what was held and what was decided. The decision
+    // itself is unchanged.
+    std::string box;
+    for (const auto& copper : m_copper_list) {
+        box += (box.empty() ? "" : ",") + copper.name + (copper.is_cast ? "(cast)" : "");
+    }
+
     // 如果新通宝的丢弃优先级低于最差现有通宝，则放弃交换
     if (worst_it->get_copper_discard_priority() < m_new_copper.get_copper_discard_priority()) {
         LogInfo << __FUNCTION__ << "new copper (" << m_new_copper.name
                 << ") is worse than all existing coppers, abandoning exchange";
+        LogInfo << __FUNCTION__ << "| Custom v3: coin-shadow exchange new=" << m_new_copper.name
+                << " box_count=" << m_copper_list.size() << " box=[" << box
+                << "] decision=abandon reason=new-worse-than-all-existing.";
         return CopperTaskResult::SKIPPED;
     }
 
     // 执行交换
     LogInfo << __FUNCTION__ << "| exchanging copper:" << worst_it->name << "(" << worst_it->col << "," << worst_it->row
             << ") -> " << m_new_copper.name;
+    LogInfo << __FUNCTION__ << "| Custom v3: coin-shadow exchange new=" << m_new_copper.name
+            << " box_count=" << m_copper_list.size() << " box=[" << box
+            << "] decision=exchange discard=" << worst_it->name << ".";
 
     // 发送通宝替换信息到 WPF
     auto copper_info = basic_info_with_what("RoguelikeCoppersExchangeInfo");

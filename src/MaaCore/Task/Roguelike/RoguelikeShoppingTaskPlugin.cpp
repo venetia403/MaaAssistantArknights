@@ -850,6 +850,10 @@ bool asst::RoguelikeShoppingTaskPlugin::yi_buy()
         }
         LogInfo << __FUNCTION__ << "| Custom v3: Yi trader bought " << target.name << " for " << *target.price
                 << " durability.";
+        // custom v3 (2026-12-28): coin shadow recording; purchase
+        // judgement unchanged.
+        LogInfo << __FUNCTION__ << "| Custom v3: coin-shadow yi bought=" << target.name
+                << " price=" << *target.price << ".";
     }
 
     LogInfo << __FUNCTION__ << "| Custom v3: Yi trader done, " << purchases << " purchase(s).";

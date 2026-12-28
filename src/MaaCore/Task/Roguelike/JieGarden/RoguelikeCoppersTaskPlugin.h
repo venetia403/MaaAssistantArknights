@@ -11,7 +11,12 @@ namespace asst
 enum class CoppersTaskRunMode
 {
     PICKUP,  // 拾取掉落通宝模式
-    EXCHANGE // 交换已有通宝模式
+    EXCHANGE, // 交换已有通宝模式
+    // custom v3 (2026-12-28, user decision): shadow recording only.
+    // Logs a coin-shadow line and changes no behaviour; used for the
+    // Yi exchange-abandon screen, coin recast and the coin-change
+    // dialog, where no copper names are read today.
+    SHADOW
 };
 
 // 插件执行结果状态
@@ -82,6 +87,7 @@ private:
     void save_debug_image(const cv::Mat& image, const std::string& suffix, bool auto_clean = true) const;
 
     mutable asst::CoppersTaskRunMode m_run_mode; // 当前运行模式
+    mutable std::string m_shadow_event;          // custom v3: coin-shadow event name (SHADOW mode)
 
     // ———————— 运行时状态变量 ——————————————————————————————————
     std::vector<RoguelikeCopper> m_copper_list;                      // 当前钱盒中的通宝列表
