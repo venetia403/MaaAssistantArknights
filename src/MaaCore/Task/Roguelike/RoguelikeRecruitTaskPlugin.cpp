@@ -286,7 +286,16 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                         << recruit_hope->first << " < 12.";
             }
             else if (probe_core_grade_candidate()) {
-                hope_rich = true;
+                // custom v3 (v40): at most one hope-rich firing per run
+                if (m_hope_rich_fired_count >= 1) {
+                    LogInfo << __FUNCTION__
+                            << "| Custom v3: hope-rich exception not fired: hope=" << recruit_hope->first
+                            << " >= 12 with a core-grade candidate, but hope-rich cap reached (fired_count="
+                            << m_hope_rich_fired_count << "/1 this run); reserve as before.";
+                }
+                else {
+                    hope_rich = true;
+                }
             }
             else {
                 LogInfo << __FUNCTION__ << "| Custom v3: hope-rich exception not fired: hope="
@@ -298,8 +307,10 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
         }
         else if (hope_rich) {
             m_hope_rich_exception = true;
+            ++m_hope_rich_fired_count;
             LogInfo << __FUNCTION__ << "| Custom v3: hope-rich exception fired: hope=" << recruit_hope->first
-                    << " >= 12 with a core-grade candidate; recruit immediately instead of reserving.";
+                    << " >= 12 with a core-grade candidate; recruit immediately instead of reserving."
+                    << " fired_count=" << m_hope_rich_fired_count << "/1 this run.";
         }
         else if (mode == RoguelikeMode::Exp && probe_low_cost_candidate()) {
             // custom v3 (2026-12-23, user policy change): low-cost
@@ -1501,6 +1512,7 @@ void asst::RoguelikeRecruitTaskPlugin::reset_in_run_variables()
     m_low_cost_exception = false;
     m_temp_recruit_present = false;
     m_hope_rich_exception = false;
+    m_hope_rich_fired_count = 0;
     m_starts_complete = false;
     m_team_complete = false;
     m_config->reset_start_oper_index();
