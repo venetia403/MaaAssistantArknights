@@ -1,5 +1,8 @@
 #include "RoguelikeCoppersTaskPlugin.h"
 
+#include <array>
+#include <unordered_map>
+
 #include "Common/AsstTypes.h"
 #include "Config/Roguelike/JieGarden/RoguelikeCoppersConfig.h"
 #include "Config/TaskData.h"
@@ -592,8 +595,209 @@ std::optional<asst::RoguelikeCopper> asst::RoguelikeCoppersTaskPlugin::create_co
     bool is_cast,
     const Rect& pos)
 {
+    // custom v3 (2026-12-29, v42): JP copper names that the theme
+    // OCR replace table missed (e.g. the canonical JP spelling
+    // with a kanji outside its OCR-variant class) used to fall
+    // out of pickup/exchange comparison entirely. Normalise
+    // JP -> CN here, before the config lookup, so every route
+    // through this function (pickup, exchange, Yi purchase
+    // exchange) sees the CN name. The table mirrors the theme
+    // CoppersNameOcrReplace pairs (105 pairs covering 100 of
+    // 103 coppers plus 5 addons; the remaining 3 coppers and
+    // 5 addons have identical JP/CN names), with OCR-variant
+    // character classes expanded to exact keys and wildcard
+    // patterns kept as prefix/suffix rules. Priorities are
+    // untouched.
+    static const std::unordered_map<std::string, std::string> jp_alias = {
+        { "厲-一字落つ", "厉-一字落" },
+        { "厲-両江の春", "厉-两江春" },
+        { "厲-人間を画く", "厉-画人间" },
+        { "厲-人間長く存す", "厉-人间长存" },
+        { "厲-凡物の変", "厉-凡物变" },
+        { "厲-北の刺面", "厉-北刺面" },
+        { "厲-南に山を見る", "厉-南见山" },
+        { "厲-南武の盛景", "厉-南武盛景" },
+        { "厲-商機を争う", "厉-争商机" },
+        { "厲-商路行き難し", "厉-商路难行" },
+        { "厲-天命違え難し", "厉-天命难违" },
+        { "厲-奇物を夢みる", "厉-梦奇物" },
+        { "厲-孤芳自ら賞す", "厉-孤芳自赏" },
+        { "厲-寒窓の志", "厉-寒窗志" },
+        { "厲-山を移すこと難し", "厉-移山难" },
+        { "厲-左持燭人", "厉-左秉烛" },
+        { "厲-戦にて血流る", "厉-战血流" },
+        { "厲-朝に道を聞く", "厉-朝闻道" },
+        { "厲-東の欠角", "厉-东缺角" },
+        { "厲-柳鬼器師", "厉-柳伥作" },
+        { "厲-機縁を待つ", "厉-待机缘" },
+        { "厲-歳醒める天時", "厉-岁醒天时" },
+        { "厲-法と律と", "厉-法与律" },
+        { "厲-火機", "厉-火机" },
+        { "厲-無校の味", "厉-无皎之昧" },
+        { "厲-無校の昧", "厉-无皎之昧" },
+        { "厲-無皎の味", "厉-无皎之昧" },
+        { "厲-無皎の昧", "厉-无皎之昧" },
+        { "厲-無胶の味", "厉-无皎之昧" },
+        { "厲-無胶の昧", "厉-无皎之昧" },
+        { "厲-無餃の味", "厉-无皎之昧" },
+        { "厲-無餃の昧", "厉-无皎之昧" },
+        { "厲-無骸の味", "厉-无皎之昧" },
+        { "厲-無骸の昧", "厉-无皎之昧" },
+        { "厲-生材百相", "厉-生材百相" },
+        { "厲-礼に合す", "厉-合乎礼" },
+        { "厲-神農守る", "厉-神农守" },
+        { "厲-良奔に遇う", "厉-遇良弈" },
+        { "厲-良奕に遇う", "厉-遇良弈" },
+        { "厲-良弈に遇う", "厉-遇良弈" },
+        { "厲-良李に遇う", "厉-遇良弈" },
+        { "厲-良突に遇う", "厉-遇良弈" },
+        { "厲-薬食", "厉-药食" },
+        { "厲-西の廉臭", "厉-西廉贞" },
+        { "厲-西の廉貞", "厉-西廉贞" },
+        { "厲-西の簾臭", "厉-西廉贞" },
+        { "厲-西の簾貞", "厉-西廉贞" },
+        { "厲-西の麻臭", "厉-西廉贞" },
+        { "厲-西の麻貞", "厉-西廉贞" },
+        { "厲-諸災跡有り", "厉-诸灾有迹" },
+        { "厲-隠市の憂", "厉-隐市忧" },
+        { "厲-隠市の蔓", "厉-隐市忧" },
+        { "厲-霊光を見る", "厉-见灵光" },
+        { "厲-黒石伏す", "厉-黑子伏" },
+        { "大災通宝", "大炎通宝" },
+        { "大炎通宝", "大炎通宝" },
+        { "存護", "存护" },
+        { "巡遊", "巡游" },
+        { "易医", "易厉" },
+        { "易厲", "易厉" },
+        { "易変", "易变" },
+        { "易属", "易厉" },
+        { "易層", "易厉" },
+        { "易罠", "易厉" },
+        { "易腐", "易厉" },
+        { "易雇", "易厉" },
+        { "花-備用の梁", "花-备用梁" },
+        { "花-力聚めば則ち強し", "花-聚力则强" },
+        { "花-右遷", "花-右迁" },
+        { "花-大荒の盛景", "花-大荒盛景" },
+        { "花-孜孜として倦まず", "花-孜孜不倦" },
+        { "花-己が任重し", "花-己任重" },
+        { "花-平沙の盾", "花-平沙之盾" },
+        { "花-延識の鎮木", "花-延识镇木" },
+        { "花-心患うこと無し", "花-心无患" },
+        { "花-性情を修む", "花-修性情" },
+        { "花-武人の争い", "花-武人之争" },
+        { "花-火灼き土沃す", "花-火灼土沃" },
+        { "花-火炮き土沃す", "花-火灼土沃" },
+        { "花-烽火台", "花-烽火台" },
+        { "花-燦火台", "花-烽火台" },
+        { "花-界園行", "花-界园行" },
+        { "花-石遷", "花-右迁" },
+        { "花-神秘なる商買", "花-神秘商贾" },
+        { "花-神秘なる商賈", "花-神秘商贾" },
+        { "花-繁華を見ることを得", "花-得见繁花" },
+        { "花-繭絹を成す", "花-茧成绢" },
+        { "花-聖招神を封ず", "花-圣诏封神" },
+        { "花-聖詔神を封ず", "花-圣诏封神" },
+        { "花-聖語神を封ず", "花-圣诏封神" },
+        { "花-道載せること遠し", "花-载道远" },
+        { "花-録武官", "花-录武官" },
+        { "花-馳道長し", "花-驰道长" },
+        { "花-龍門の盛景", "花-龙门盛景" },
+        { "衡-体運らすに勤しむ", "衡-勤运体" },
+        { "衡-債は償い難し", "衡-债难偿" },
+        { "衡-初めに文有り", "衡-初有文" },
+        { "衡-匪風", "衡-匪风" },
+        { "衡-塞上の月", "衡-塞上月" },
+        { "衡-天下の先", "衡-天下先" },
+        { "衡-奇土金を生ず", "衡-奇土生金" },
+        { "衡-奇士金を生ず", "衡-奇土生金" },
+        { "衡-山を移すこと繁わし", "衡-移山繁" },
+        { "衡-志遂げんと欲す", "衡-志欲遂" },
+        { "衡-怪しき金券", "衡-诡意代币" },
+        { "衡-悪にして災い遅く", "衡-慧避灾" },
+        { "衡-悪にして災い避く", "衡-慧避灾" },
+        { "衡-悪にして笑い遅く", "衡-慧避灾" },
+        { "衡-悪にして笑い避く", "衡-慧避灾" },
+        { "衡-意にして災い遅く", "衡-慧避灾" },
+        { "衡-意にして災い避く", "衡-慧避灾" },
+        { "衡-意にして笑い遅く", "衡-慧避灾" },
+        { "衡-意にして笑い避く", "衡-慧避灾" },
+        { "衡-慧にして災い遅く", "衡-慧避灾" },
+        { "衡-慧にして災い避く", "衡-慧避灾" },
+        { "衡-慧にして笑い遅く", "衡-慧避灾" },
+        { "衡-慧にして笑い避く", "衡-慧避灾" },
+        { "衡-投木災延", "衡-投木炎延" },
+        { "衡-投木炎延", "衡-投木炎延" },
+        { "衡-捕風", "衡-捕风" },
+        { "衡-早熱", "衡-旱热" },
+        { "衡-旱熱", "衡-旱热" },
+        { "衡-森雨", "衡-霖雨" },
+        { "衡-水生じ木護る", "衡-水生木护" },
+        { "衡-虹電", "衡-虹霓" },
+        { "衡-虹霓", "衡-虹霓" },
+        { "衡-虹霞", "衡-虹霓" },
+        { "衡-衡有るを貴ぶ", "衡-贵有衡" },
+        { "衡-触鎖の代幣", "衡-触锁代币" },
+        { "衡-豊収を慶ぶ", "衡-庆丰收" },
+        { "衡-迅歩", "衡-迅步" },
+        { "衡-遁走", "衡-挪移" },
+        { "衡-重鎧", "衡-重铠" },
+        { "衡-銭匣の底板", "衡-钱盒底板" },
+        { "衡-霖雨", "衡-霖雨" },
+        { "衡-霧氷", "衡-雾凇" },
+        { "衡-霹靂", "衡-霹雳" },
+        { "衡-霹麗", "衡-霹雳" },
+        { "錆色", "锈色" },
+    };
+    static const std::array<std::array<std::string, 3>, 21> jp_affix = { {
+        { "衡-金寒く水", "く", "衡-金寒水衍" },
+        { "花-百業", "に興る", "花-百业俱兴" },
+        { "厲-狂情を", "にす", "厉-恣狂情" },
+        { "衡-軍屯", "す", "衡-军屯垦" },
+        { "衡-軍中", "す", "衡-军屯垦" },
+        { "厲-碩", "を安める", "厉-安硕鼷" },
+        { "厲-孤", "を安める", "厉-安硕鼷" },
+        { "厲-頑", "を安める", "厉-安硕鼷" },
+        { "厲-頃", "を安める", "厉-安硕鼷" },
+        { "厲-硝", "を安める", "厉-安硕鼷" },
+        { "花-火上の", "", "花-火上之灶" },
+        { "花-", "爵の金幣", "花-鸭爵金币" },
+        { "衡-", "荒を開く", "衡-鸿蒙开荒" },
+        { "厲-", "邪雷法", "厉-诛邪雷法" },
+        { "厲-水利を", "す", "厉-兴水利" },
+        { "花-百", "の盛景", "花-百灶盛景" },
+        { "厲-勾", "の盛景", "厉-勾吴盛景" },
+        { "衡-外道を", "る", "衡-溯外道" },
+        { "衡-正道を", "る", "衡-溯正道" },
+        { "花-", "天師", "花-麟天师" },
+        { "花-", "即購", "花-锦囊秒购" },
+    } };
+    std::string lookup_name = name;
+    if (auto it = jp_alias.find(name); it != jp_alias.end()) {
+        lookup_name = it->second;
+    }
+    else {
+        for (const auto& rule : jp_affix) {
+            const std::string& prefix = rule[0];
+            const std::string& suffix = rule[1];
+            if (name.size() >= prefix.size() + suffix.size() && name.starts_with(prefix) &&
+                (suffix.empty() || name.ends_with(suffix))) {
+                lookup_name = rule[2];
+                break;
+            }
+        }
+    }
+    if (lookup_name == name && name.starts_with("厲-")) {
+        // generic JP prefix fallback for names identical apart from it
+        lookup_name = "厉-" + name.substr(std::string("厲-").size());
+    }
+    if (lookup_name != name) {
+        LogInfo << __FUNCTION__ << "| Custom v3: coin-shadow alias-normalized from=" << name
+                << " to=" << lookup_name << ".";
+    }
+
     // 从配置中查找通宝信息
-    if (auto found_copper = RoguelikeCoppers.find_copper(m_config->get_theme(), name)) {
+    if (auto found_copper = RoguelikeCoppers.find_copper(m_config->get_theme(), lookup_name)) {
         auto copper = *found_copper;
         copper.col = col;
         copper.row = row;
@@ -610,6 +814,7 @@ std::optional<asst::RoguelikeCopper> asst::RoguelikeCoppersTaskPlugin::create_co
     }
 
     Log.error(__FUNCTION__, std::format("| copper not found in config: {}", name));
+    LogInfo << __FUNCTION__ << "| Custom v3: coin-shadow alias-unresolved name=" << name << ".";
 
     // 将识别到的错误的名称发送到 WPF 进行反馈
     auto copper_info = basic_info_with_what("RoguelikeCoppersRecognitionError");
