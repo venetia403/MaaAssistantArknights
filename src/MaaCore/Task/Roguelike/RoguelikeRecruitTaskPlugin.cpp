@@ -147,6 +147,33 @@ bool asst::RoguelikeRecruitTaskPlugin::probe_low_cost_candidate()
     return false;
 }
 
+bool asst::RoguelikeRecruitTaskPlugin::probe_core_grade_candidate()
+{
+    // Visible candidates only, same constraint as the low-cost probe:
+    // swiping here would disturb the reserve flow, and the full scan
+    // below re-reads every page anyway. Core-grade uses the same
+    // thresholds as the guidance promotion boost.
+    RoguelikeRecruitImageAnalyzer analyzer(ctrler()->get_image());
+    if (!analyzer.analyze()) {
+        LogInfo << __FUNCTION__
+                << "| Custom v3: hope-rich probe: candidate list unreadable, reserve as before.";
+        return false;
+    }
+
+    for (const auto& oper_info : analyzer.get_result()) {
+        const auto& recruit_info = RoguelikeRecruit.get_oper_info(m_config->get_theme(), oper_info.name);
+        const bool core_grade = recruit_info.recruit_priority >= 1'885 || recruit_info.promote_priority >= 600;
+        LogInfo << __FUNCTION__ << "| Custom v3: hope-rich probe candidate: " << oper_info.name
+                << " recruit_priority=" << recruit_info.recruit_priority
+                << " promote_priority=" << recruit_info.promote_priority
+                << " core_grade=" << (core_grade ? 1 : 0) << ".";
+        if (core_grade) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool asst::RoguelikeRecruitTaskPlugin::_run()
 {
     LogTraceFunction;
@@ -162,6 +189,7 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
     m_reserve_full_fallthrough = false;
     m_low_cost_exception = false;
     m_temp_recruit_present = false;
+    m_hope_rich_exception = false;
 
     auto& theme = m_config->get_theme();
     auto mode = m_config->get_mode();
@@ -172,8 +200,10 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
     // normal), so a shadow run records the hope timeline around voucher use;
     // in enforce mode m_hope_hold_active additionally suppresses new recruits
     // below. read_hope is a no-op while the policy mode is off.
+    std::optional<std::pair<int, int>> recruit_hope;
     if (theme == RoguelikeTheme::JieGarden) {
         const auto hope = read_hope(m_in_guidance ? "guidance_recruit" : "recruit", m_in_guidance);
+        recruit_hope = hope;
         const auto policy = RoguelikeRecruit.get_guidance_hope_policy(theme);
         if (policy.mode != "off") {
             LogInfo << __FUNCTION__ << "| Custom v3: hope shadow recruit: in_guidance=" << (m_in_guidance ? 1 : 0)
@@ -236,8 +266,40 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
     if (theme == RoguelikeTheme::JieGarden && (mode == RoguelikeMode::FindPlaytime || mode == RoguelikeMode::Exp) &&
         !m_initail_recruit) {
         const bool guidance_exempt = mode == RoguelikeMode::Exp && m_in_guidance;
+        // custom v3 (v39, 2026-12-28, user decision): hope-rich
+        // exception, 游客分队 in Exp mode only. With hope >= 12 a
+        // visible core-grade candidate is recruited immediately
+        // instead of reserving, so core operators are not deferred to
+        // a guidance voucher that may never come. Checked before the
+        // low-cost exception so its filter cannot suppress the core
+        // candidate; when it does not fire, the low-cost exception and
+        // reserving behave exactly as before. Unreadable hope fails
+        // open to reserving. Every check is logged for audit.
+        bool hope_rich = false;
+        if (!guidance_exempt && mode == RoguelikeMode::Exp && squad == "游客分队") {
+            if (!recruit_hope) {
+                LogInfo << __FUNCTION__
+                        << "| Custom v3: hope-rich exception not fired: hope unreadable, reserve as before.";
+            }
+            else if (recruit_hope->first < 12) {
+                LogInfo << __FUNCTION__ << "| Custom v3: hope-rich exception not fired: hope="
+                        << recruit_hope->first << " < 12.";
+            }
+            else if (probe_core_grade_candidate()) {
+                hope_rich = true;
+            }
+            else {
+                LogInfo << __FUNCTION__ << "| Custom v3: hope-rich exception not fired: hope="
+                        << recruit_hope->first << " >= 12 but no visible core-grade candidate.";
+            }
+        }
         if (guidance_exempt) {
             LogInfo << __FUNCTION__ << "| Custom v3: recruit inside StageGuidance, skip reserving.";
+        }
+        else if (hope_rich) {
+            m_hope_rich_exception = true;
+            LogInfo << __FUNCTION__ << "| Custom v3: hope-rich exception fired: hope=" << recruit_hope->first
+                    << " >= 12 with a core-grade candidate; recruit immediately instead of reserving.";
         }
         else if (mode == RoguelikeMode::Exp && probe_low_cost_candidate()) {
             // custom v3 (2026-12-23, user policy change): low-cost
@@ -585,24 +647,30 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
             // same filter to hope cost at most 1 (unowned 4-star or below,
             // owned 4/5-star promotion) plus unowned elite 2 candidates
             // while a temporary-recruit flag is present.
-            if ((m_reserve_full_fallthrough || m_low_cost_exception) && priority > 0) {
+            // custom v3 (v39, 2026-12-28): the hope-rich exception
+            // admits core-grade candidates only, so the voucher is not
+            // spent on anyone else on that screen.
+            if ((m_reserve_full_fallthrough || m_low_cost_exception || m_hope_rich_exception) && priority > 0) {
                 const bool owned = chars_map.contains(oper_info.name);
                 const int rarity = BattleData.get_rarity(BattleData.get_first_role(oper_info.name), oper_info.name);
+                const char* filter_name = m_reserve_full_fallthrough ? "reserve-full fall-through"
+                                          : m_hope_rich_exception    ? "hope-rich exception"
+                                                                     : "low-cost exception";
                 const bool allowed =
                     m_reserve_full_fallthrough
                         ? (!owned && rarity == 4)
+                        : m_hope_rich_exception
+                        ? (recruit_info.recruit_priority >= 1'885 || recruit_info.promote_priority >= 600)
                         : ((!owned && rarity <= 4) || (owned && (rarity == 4 || rarity == 5)) ||
                            (m_temp_recruit_present && !owned && oper_info.elite == 2));
                 if (!allowed) {
-                    LogInfo << __FUNCTION__ << "| Custom v3: "
-                            << (m_reserve_full_fallthrough ? "reserve-full fall-through" : "low-cost exception")
+                    LogInfo << __FUNCTION__ << "| Custom v3: " << filter_name
                             << " suppresses candidate: " << oper_info.name << " owned=" << (owned ? 1 : 0)
                             << " rarity=" << rarity << ".";
                     priority = 0;
                 }
                 else {
-                    LogInfo << __FUNCTION__ << "| Custom v3: "
-                            << (m_reserve_full_fallthrough ? "reserve-full fall-through" : "low-cost exception")
+                    LogInfo << __FUNCTION__ << "| Custom v3: " << filter_name
                             << " allows candidate: " << oper_info.name << " owned=" << (owned ? 1 : 0)
                             << " rarity=" << rarity << ".";
                 }
@@ -680,7 +748,8 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
         // custom v3: under an active hope hold this fallback is a new recruit
         // too, so it is suppressed together with the unowned branch above
         for (const auto& info : oper_list) {
-            if (info.elite != 2 || (m_hope_hold_active && m_in_guidance) || m_reserve_full_fallthrough) {
+            if (info.elite != 2 || (m_hope_hold_active && m_in_guidance) || m_reserve_full_fallthrough ||
+                m_hope_rich_exception) {
                 continue;
             }
             Log.trace(__FUNCTION__, "| Choose temporary recruitment elite 2:", info.name, info.elite, info.level);
@@ -713,14 +782,15 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                     << "| Custom v3: hope hold: no promotion candidate selectable; "
                        "leaving the guidance recruit screen without a new recruit.";
         }
-        if (m_low_cost_exception) {
-            // The probe saw a low-cost candidate but the full scan found
-            // none selectable (priority filters); reserve the voucher
-            // after all so it is not lost by leaving the screen.
+        if (m_low_cost_exception || m_hope_rich_exception) {
+            // The probe saw a qualifying candidate but the full scan
+            // found none selectable (priority filters); reserve the
+            // voucher after all so it is not lost by leaving the screen.
             const bool reserved = ProcessTask(*this, { "JieGarden@Roguelike@ReserveRecruitmentVoucher" }).run();
-            LogInfo << __FUNCTION__
-                    << "| Custom v3: low-cost exception found no selectable candidate; reserve retry "
-                    << (reserved ? "succeeded" : "failed") << ".";
+            LogInfo << __FUNCTION__ << "| Custom v3: "
+                    << (m_hope_rich_exception ? "hope-rich exception" : "low-cost exception")
+                    << " found no selectable candidate; reserve retry " << (reserved ? "succeeded" : "failed")
+                    << ".";
             if (reserved) {
                 ++m_reserve_count;
             }
@@ -1430,6 +1500,7 @@ void asst::RoguelikeRecruitTaskPlugin::reset_in_run_variables()
     m_reserve_full_fallthrough = false;
     m_low_cost_exception = false;
     m_temp_recruit_present = false;
+    m_hope_rich_exception = false;
     m_starts_complete = false;
     m_team_complete = false;
     m_config->reset_start_oper_index();

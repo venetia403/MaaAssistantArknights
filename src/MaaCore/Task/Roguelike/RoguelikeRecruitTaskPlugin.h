@@ -44,6 +44,11 @@ private:
     // recruit flag is present, so the voucher is spent immediately.
     // Unreadable screens return false (reserve as before).
     bool probe_low_cost_candidate();
+    // custom v3 (v39, 2026-12-28): probe the visible recruit candidates
+    // for a core-grade operator (recruit_priority >= 1885 or
+    // promote_priority >= 600). Used by the hope-rich exception for the
+    // 游客分队 squad in Exp mode. Unreadable screens return false.
+    bool probe_core_grade_candidate();
     // custom v3: read the profession out of a voucher card title (bracketed part preferred)
     battle::Role parse_voucher_role(const std::string& text) const;
     // custom v3: read the current/maximum hope counter by detection OCR over a
@@ -101,6 +106,13 @@ private:
     // current screen (the flag has no per-oper attribution).
     bool m_low_cost_exception = false;
     bool m_temp_recruit_present = false;
+    // custom v3 (v39, 2026-12-28, user decision): hope-rich exception
+    // for the 游客分队 squad in Exp mode. On a normal recruit screen
+    // (outside guidance, not the opening) with hope >= 12 and a visible
+    // core-grade candidate, the candidate is recruited immediately
+    // instead of reserving the voucher; the candidate filter below
+    // suppresses every non-core-grade candidate on that screen.
+    bool m_hope_rich_exception = false;
     bool m_starts_complete = false; // 开局干员是否已经招募，阵容中必须有开局干员，没有前仅招募start干员或预备干员
     bool m_team_complete = false;   // 阵容是否完备，阵容完备前，仅招募key干员或预备干员
     // 指定的黑流策略；刷等级为空时 Core 推断为会飞三层的 burn 系策略
