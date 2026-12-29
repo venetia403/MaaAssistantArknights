@@ -61,12 +61,21 @@ bool asst::RoguelikeRecruitTaskPlugin::verify(AsstMsg msg, const json::value& de
         task_view.ends_with("Roguelike@StageGuidanceSelectVoucher")) {
         if (!m_in_guidance) {
             LogInfo << __FUNCTION__ << "| Custom v3: guidance context entered via " << task << ".";
+            // custom v3 (v43, 2026-12-29): voucher shadow recording,
+            // log only. Candle provenance is not tracked, so it is
+            // recorded as unknown rather than guessed.
+            LogInfo << __FUNCTION__ << "| Custom v3: voucher-shadow enter via=" << task
+                    << " candle=unknown .";
         }
         m_in_guidance = true;
     }
     else if (
         task_view.ends_with("Roguelike@StartExplore") || task_view.ends_with("Roguelike@NextLevel") ||
         task_view.ends_with("Enter")) {
+        if (m_in_guidance) {
+            LogInfo << __FUNCTION__
+                    << "| Custom v3: voucher-shadow exit reason=unknown cards_left=unknown via=" << task << " .";
+        }
         m_in_guidance = false;
     }
     // custom v3: in JieGarden the StageGuidanceSelectVoucher task is a JustReturn marker;
@@ -1147,6 +1156,18 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
         LogInfo << __FUNCTION__ << "| Custom v3: voucher card: " << card.text
                 << " (role " << static_cast<int>(card.role) << ", kind " << kind_name(card.kind) << ")";
     }
+    // custom v3 (v43): voucher shadow recording, log only. One line
+    // per voucher screen with the card count and raw card texts, so
+    // audits can tell spent-out from never-accumulated. Count 0 is
+    // the confirmed no-voucher-at-entry evidence.
+    {
+        std::string kinds;
+        for (const auto& card : cards) {
+            kinds += (kinds.empty() ? "" : ",") + card.text;
+        }
+        LogInfo << __FUNCTION__ << "| Custom v3: voucher-shadow cards count=" << cards.size() << " kinds=[" << kinds
+                << "] hope=" << (hope ? std::to_string(hope->first) : std::string("unreadable")) << " .";
+    }
 
     // custom v3 (2026-12-09): professions whose vouchers can recruit the
     // firepower carries; at depleted hope these vouchers are the ones held
@@ -1175,6 +1196,8 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
         LogInfo << __FUNCTION__ << "| Custom v3: hope shadow voucher decision=" << why
                 << " hope=" << m_hope_at_voucher << " low=" << (hope_low ? 1 : 0)
                 << " card=\"" << card.text << "\" kind=" << kind_name(card.kind) << ".";
+        LogInfo << __FUNCTION__ << "| Custom v3: voucher-shadow spent kind=" << card.text
+                << " target=unknown decision=" << why << " .";
         ctrler()->click(card.rect);
         return true;
     };
@@ -1189,6 +1212,8 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
         LogInfo << __FUNCTION__ << "| Custom v3: hope shadow voucher decision=" << why
                 << " hope=" << m_hope_at_voucher << " low=" << (hope_low ? 1 : 0)
                 << "; leaving StageGuidance with the held voucher(s) unspent.";
+        LogInfo << __FUNCTION__ << "| Custom v3: voucher-shadow exit reason=" << why
+                << " cards_left=unknown .";
         // Verified leave (v16suitai2: a single unverified tap at (1170,592)
         // never left the voucher screen; the SelectVoucher next chain matched
         // UseConfirm/Gate on the still-open screen and re-entered this

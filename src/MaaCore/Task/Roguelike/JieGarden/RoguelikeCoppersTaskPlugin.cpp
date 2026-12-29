@@ -183,11 +183,30 @@ asst::CopperTaskResult asst::RoguelikeCoppersTaskPlugin::handle_pickup_mode()
         return CopperTaskResult::FAILED;
     }
 
-    // 从待选通宝中选择拾取优先级最高的
-    auto max_pickup_it =
-        std::max_element(m_pending_copper.begin(), m_pending_copper.end(), [](const auto& a, const auto& b) {
-            return a.first.pickup_priority < b.first.pickup_priority;
+    // custom v3 (v43, 2026-12-29, user decision, plan alpha): Li
+    // coppers are never kept, whatever their pickup priority. When a
+    // keep-target Heng/Hua copper (pickup_priority > 0) is among the
+    // candidates, choose the highest-priority one of those; otherwise
+    // fall back to the plain pickup-priority maximum (Li included).
+    // Type is judged by the normalised CN name prefix.
+    auto is_keep_target = [](const RoguelikeCopper& copper) {
+        return (copper.name.starts_with("衡-") || copper.name.starts_with("花-")) && copper.pickup_priority > 0;
+    };
+    const bool has_keep_target =
+        std::ranges::any_of(m_pending_copper, [&is_keep_target](const auto& entry) {
+            return is_keep_target(entry.first);
         });
+    auto max_pickup_it = m_pending_copper.end();
+    for (auto it = m_pending_copper.begin(); it != m_pending_copper.end(); ++it) {
+        if (has_keep_target && !is_keep_target(it->first)) {
+            continue;
+        }
+        if (max_pickup_it == m_pending_copper.end() ||
+            it->first.pickup_priority > max_pickup_it->first.pickup_priority) {
+            max_pickup_it = it;
+        }
+    }
+    const char* pickup_rule = has_keep_target ? "heng-hua-first" : "fallback-max";
 
     LogInfo << __FUNCTION__ << "| selecting copper: " << max_pickup_it->first.name
             << " with priority:" << max_pickup_it->first.pickup_priority;
@@ -201,7 +220,7 @@ asst::CopperTaskResult asst::RoguelikeCoppersTaskPlugin::handle_pickup_mode()
         }
         LogInfo << __FUNCTION__ << "| Custom v3: coin-shadow pickup candidates=[" << candidates
                 << "] selected=" << max_pickup_it->first.name
-                << " pickup_priority=" << max_pickup_it->first.pickup_priority << ".";
+                << " pickup_priority=" << max_pickup_it->first.pickup_priority << " rule=" << pickup_rule << ".";
     }
 
     // 点击选择的最优通宝
@@ -411,10 +430,64 @@ asst::CopperTaskResult asst::RoguelikeCoppersTaskPlugin::handle_exchange_mode()
     // 第三步：决定是否交换并执行
     // =================================================
 
-    // 找到现有通宝中丢弃优先级最高的（最不重要的）
-    auto worst_it = std::max_element(m_copper_list.begin(), m_copper_list.end(), [](const auto& a, const auto& b) {
-        return a.get_copper_discard_priority() < b.get_copper_discard_priority();
-    });
+    // custom v3 (v43, 2026-12-29, user decision, plan alpha): Li
+    // coppers do not stay in the box. Keep-targets are Heng/Hua with
+    // pickup_priority > 0; everything else (Li, Dayan, pickup-0
+    // Heng/Hua) plus cast one-shot coppers may be discarded first.
+    // A keep-target newcomer always pushes a held Li out. A Li (or
+    // other non-keep) newcomer is only taken when a disposable
+    // existing copper can leave; against keep-targets only it is
+    // abandoned. Keep-vs-keep keeps the plain discard comparison.
+    auto is_li = [](const RoguelikeCopper& copper) { return copper.name.starts_with("厉-"); };
+    auto is_keep_target = [](const RoguelikeCopper& copper) {
+        return (copper.name.starts_with("衡-") || copper.name.starts_with("花-")) && copper.pickup_priority > 0;
+    };
+    auto is_disposable = [&is_keep_target](const RoguelikeCopper& copper) {
+        return !is_keep_target(copper) || (copper.is_cast && copper.cast_discard_priority >= 999);
+    };
+    auto worst_of = [this](auto&& pred) {
+        auto best = m_copper_list.end();
+        for (auto it = m_copper_list.begin(); it != m_copper_list.end(); ++it) {
+            if (!pred(*it)) {
+                continue;
+            }
+            if (best == m_copper_list.end() ||
+                it->get_copper_discard_priority() > best->get_copper_discard_priority()) {
+                best = it;
+            }
+        }
+        return best;
+    };
+
+    std::string exchange_rule;
+    auto worst_it = m_copper_list.end();
+    bool abandon = false;
+    if (is_keep_target(m_new_copper)) {
+        worst_it = worst_of(is_li);
+        if (worst_it != m_copper_list.end()) {
+            exchange_rule = "li-out";
+        }
+        else {
+            worst_it = worst_of([](const RoguelikeCopper&) { return true; });
+            exchange_rule = "discard-compare";
+            abandon = worst_it->get_copper_discard_priority() < m_new_copper.get_copper_discard_priority();
+        }
+    }
+    else {
+        worst_it = worst_of(is_disposable);
+        if (worst_it == m_copper_list.end()) {
+            exchange_rule = "li-only-abandon";
+            abandon = true;
+            worst_it = worst_of([](const RoguelikeCopper&) { return true; });
+        }
+        else {
+            exchange_rule = "li-out";
+            abandon = worst_it->get_copper_discard_priority() < m_new_copper.get_copper_discard_priority();
+            if (abandon) {
+                exchange_rule = "discard-compare";
+            }
+        }
+    }
 
     // custom v3 (2026-12-28): coin shadow recording. One countable
     // line with the full box composition as scanned, so audits can
@@ -425,13 +498,12 @@ asst::CopperTaskResult asst::RoguelikeCoppersTaskPlugin::handle_exchange_mode()
         box += (box.empty() ? "" : ",") + copper.name + (copper.is_cast ? "(cast)" : "");
     }
 
-    // 如果新通宝的丢弃优先级低于最差现有通宝，则放弃交换
-    if (worst_it->get_copper_discard_priority() < m_new_copper.get_copper_discard_priority()) {
-        LogInfo << __FUNCTION__ << "new copper (" << m_new_copper.name
-                << ") is worse than all existing coppers, abandoning exchange";
+    if (abandon) {
+        LogInfo << __FUNCTION__ << "abandoning exchange for new copper (" << m_new_copper.name
+                << ") under rule " << exchange_rule;
         LogInfo << __FUNCTION__ << "| Custom v3: coin-shadow exchange new=" << m_new_copper.name
                 << " box_count=" << m_copper_list.size() << " box=[" << box
-                << "] decision=abandon reason=new-worse-than-all-existing.";
+                << "] decision=abandon rule=" << exchange_rule << ".";
         return CopperTaskResult::SKIPPED;
     }
 
@@ -440,7 +512,7 @@ asst::CopperTaskResult asst::RoguelikeCoppersTaskPlugin::handle_exchange_mode()
             << ") -> " << m_new_copper.name;
     LogInfo << __FUNCTION__ << "| Custom v3: coin-shadow exchange new=" << m_new_copper.name
             << " box_count=" << m_copper_list.size() << " box=[" << box
-            << "] decision=exchange discard=" << worst_it->name << ".";
+            << "] decision=exchange discard=" << worst_it->name << " rule=" << exchange_rule << ".";
 
     // 发送通宝替换信息到 WPF
     auto copper_info = basic_info_with_what("RoguelikeCoppersExchangeInfo");
