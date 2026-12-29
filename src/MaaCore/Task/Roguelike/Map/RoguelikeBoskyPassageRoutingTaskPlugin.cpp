@@ -51,6 +51,10 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::reset_in_run_variables()
     m_vertical_total = 0;
     m_vertical_check_pending = false;
     m_vertical_tickets_known = -1;
+    // custom v3 (v45): the Disaster re-entry block is per run
+    if (m_control_ptr) {
+        m_control_ptr->reset_disaster_state();
+    }
 }
 
 bool asst::RoguelikeBoskyPassageRoutingTaskPlugin::verify(const AsstMsg msg, const json::value& details) const
@@ -199,6 +203,21 @@ bool asst::RoguelikeBoskyPassageRoutingTaskPlugin::_run()
                      .empty()) {
                 LogInfo << __FUNCTION__ << "| Custom v3: Disaster node is present but excluded (BoskyPassage entry "
                         << m_bosky_entry_count << " of " << DisasterMinEntryCount << " required).";
+            }
+            std::erase(priority_order, RoguelikeNodeType::Disaster);
+        }
+        // custom v3 (v45): after a Disaster stage info calc failure in this run, Disaster
+        // stays out of the candidates for the rest of the run. When it was the only
+        // candidate, bosky_decide_and_click finds nothing and leaves the passage, which
+        // is the defined exit; no retry on the same screen.
+        if (m_control_ptr && m_control_ptr->disaster_blocked()) {
+            const auto disaster_nodes =
+                RoguelikeBoskyPassageMap::get_instance().get_open_unvisited_nodes(RoguelikeNodeType::Disaster);
+            if (!disaster_nodes.empty() &&
+                std::find(priority_order.begin(), priority_order.end(), RoguelikeNodeType::Disaster) !=
+                    priority_order.end()) {
+                LogInfo << __FUNCTION__ << "| Custom v3: disaster-blocked candidates_before_disaster="
+                        << disaster_nodes.size() << " candidates_after_disaster=0 entry=" << m_bosky_entry_count;
             }
             std::erase(priority_order, RoguelikeNodeType::Disaster);
         }
@@ -370,6 +389,15 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::bosky_decide_and_click(
                 << " event=leave steps=" << m_bosky_step_count << " candidates={" << specimen_candidates
                 << "} priority=[" << specimen_priority << "] map_nodes="
                 << RoguelikeBoskyPassageMap::get_instance().size();
+        // custom v3 (v45): leaving with the Disaster block set is the defined exit when
+        // Disaster was the only remaining candidate; log it for the audit
+        if (m_control_ptr && m_control_ptr->disaster_blocked()) {
+            LogInfo << __FUNCTION__ << "| Custom v3: disaster-blocked event=leave entry=" << m_bosky_entry_count
+                    << " candidates={" << specimen_candidates << "}";
+        }
+        if (m_control_ptr) {
+            m_control_ptr->set_disaster_context(false);
+        }
         // custom v3: this decision leaves the BoskyPassage, so the current visit is over
         m_in_bosky_passage = false;
         if (m_vertical_budget < VerticalMovesPerBoskyExit) {
@@ -386,6 +414,12 @@ void asst::RoguelikeBoskyPassageRoutingTaskPlugin::bosky_decide_and_click(
     RoguelikeNodeType node_type = RoguelikeBoskyPassageMap::get_instance().get_node_type(chosen);
 
     Log.info(__FUNCTION__, "| chosen node:", chosen, "(", gx, ",", gy, ") type:", type2name(node_type));
+
+    // custom v3 (v45): attribute the next battle to Disaster only when this decision
+    // actually chose a Disaster node; any other choice clears the context
+    if (m_control_ptr) {
+        m_control_ptr->set_disaster_context(node_type == RoguelikeNodeType::Disaster);
+    }
 
     ++m_bosky_step_count;
     int specimen_rank = -1;

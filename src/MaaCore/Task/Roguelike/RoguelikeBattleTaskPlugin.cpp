@@ -61,6 +61,16 @@ bool asst::RoguelikeBattleTaskPlugin::_run()
     LogTraceFunction;
 
     if (!calc_stage_info()) {
+        // custom v3 (v45): a stage info calc failure inside a Disaster (禍乱) node blocks
+        // Disaster for the rest of the run; the BoskyPassage routing then excludes it from
+        // the candidates and leaves the passage when nothing else remains. Failures outside
+        // that context (e.g. the floor-5 boss definition mismatch) never set the block.
+        // The context stays set until the next routing decision or a successful calc, so a
+        // recovery re-entry into the same battle is still attributed to Disaster.
+        if (m_stage_info_calc_failed && m_control_ptr && m_control_ptr->disaster_context()) {
+            const bool first = m_control_ptr->block_disaster();
+            LogInfo << "Custom v3: disaster-blocked reason=stage-info-error repeat=" << (first ? 0 : 1);
+        }
         // custom v3: if the stage name could not be resolved before the battle start timeout
         // (e.g. the name banner was already gone when the plugin entered), do not fail the whole
         // run: abandon only this battle and let the chain continue through the defeat flow.
@@ -88,6 +98,11 @@ bool asst::RoguelikeBattleTaskPlugin::_run()
                         "keeping the original failure";
         }
         return false;
+    }
+
+    // custom v3 (v45): the battle resolved normally, so any Disaster context is over
+    if (m_control_ptr) {
+        m_control_ptr->set_disaster_context(false);
     }
 
     if (!update_deployment(true)) {
