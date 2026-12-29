@@ -160,8 +160,10 @@ bool asst::RoguelikeRecruitTaskPlugin::probe_core_grade_candidate()
 {
     // Visible candidates only, same constraint as the low-cost probe:
     // swiping here would disturb the reserve flow, and the full scan
-    // below re-reads every page anyway. Core-grade uses the same
-    // thresholds as the guidance promotion boost.
+    // below re-reads every page anyway.
+    // custom v3 (v44, 2026-12-29, user decision plan 1a): hope-rich
+    // core-grade is the recruit_priority >= 1885 band only (13 opers).
+    // The guidance promotion boost keeps promote_priority >= 600.
     RoguelikeRecruitImageAnalyzer analyzer(ctrler()->get_image());
     if (!analyzer.analyze()) {
         LogInfo << __FUNCTION__
@@ -171,11 +173,11 @@ bool asst::RoguelikeRecruitTaskPlugin::probe_core_grade_candidate()
 
     for (const auto& oper_info : analyzer.get_result()) {
         const auto& recruit_info = RoguelikeRecruit.get_oper_info(m_config->get_theme(), oper_info.name);
-        const bool core_grade = recruit_info.recruit_priority >= 1'885 || recruit_info.promote_priority >= 600;
+        const bool core_grade = recruit_info.recruit_priority >= 1'885; // v44 core-grade-1885-only
         LogInfo << __FUNCTION__ << "| Custom v3: hope-rich probe candidate: " << oper_info.name
                 << " recruit_priority=" << recruit_info.recruit_priority
                 << " promote_priority=" << recruit_info.promote_priority
-                << " core_grade=" << (core_grade ? 1 : 0) << ".";
+                << " core_grade_1885=" << (core_grade ? 1 : 0) << ".";
         if (core_grade) {
             return true;
         }
@@ -670,6 +672,8 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
             // custom v3 (v39, 2026-12-28): the hope-rich exception
             // admits core-grade candidates only, so the voucher is not
             // spent on anyone else on that screen.
+            // custom v3 (v44): core-grade here is recruit >= 1885 only,
+            // matching probe_core_grade_candidate().
             if ((m_reserve_full_fallthrough || m_low_cost_exception || m_hope_rich_exception) && priority > 0) {
                 const bool owned = chars_map.contains(oper_info.name);
                 const int rarity = BattleData.get_rarity(BattleData.get_first_role(oper_info.name), oper_info.name);
@@ -680,7 +684,7 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                     m_reserve_full_fallthrough
                         ? (!owned && rarity == 4)
                         : m_hope_rich_exception
-                        ? (recruit_info.recruit_priority >= 1'885 || recruit_info.promote_priority >= 600)
+                        ? (recruit_info.recruit_priority >= 1'885) // v44 core-grade-1885-only
                         : ((!owned && rarity <= 4) || (owned && (rarity == 4 || rarity == 5)) ||
                            (m_temp_recruit_present && !owned && oper_info.elite == 2));
                 if (!allowed) {
