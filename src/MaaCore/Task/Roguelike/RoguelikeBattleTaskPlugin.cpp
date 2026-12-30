@@ -137,6 +137,10 @@ bool asst::RoguelikeBattleTaskPlugin::_run()
             break;
         }
     }
+    // custom v3 (v46): deploy-shadow battle-end marker; result and durability
+    // are joined in audit from settlement records.
+    LogInfo << __FUNCTION__ << "| Custom v3: deploy-shadow battle-end stage=" << m_stage_name
+            << "kills=" << m_kills << ".";
     // 通知战斗结束，无论成功与否
     auto info = basic_info_with_what("RoguelikeCombatEnd");
     callback(AsstMsg::SubTaskExtraInfo, info);
@@ -393,6 +397,10 @@ bool asst::RoguelikeBattleTaskPlugin::do_best_deploy()
             if (m_used_tiles.contains(info.location)) {
                 retreat_oper(info.location);
                 Log.info("retreat operator");
+                // custom v3 (v46): deploy-shadow, judgment unchanged. Records plan
+                // retreats so audits can tie seat occupancy to durability loss.
+                LogInfo << __FUNCTION__ << "| Custom v3: deploy-shadow retreat stage=" << m_stage_name
+                        << "loc=[" << info.location.x << "," << info.location.y << "] kills=" << m_kills << ".";
                 return true;
             }
         }
@@ -485,6 +493,13 @@ bool asst::RoguelikeBattleTaskPlugin::do_best_deploy()
         m_skill_usage[oper_tag] = oper_info.skill_usage;
         m_skill_times[oper_tag] = oper_info.skill_times;
         Log.trace("    best deploy is", plan.oper_name, "with rank", plan.rank);
+        // custom v3 (v46): deploy-shadow, judgment unchanged. One line per plan
+        // deploy: stage, oper, tile, plan rank and kills at deploy time. Seat
+        // type and durability/result are joined in audit from the plan files
+        // and the settlement records, which this plugin cannot see.
+        LogInfo << __FUNCTION__ << "| Custom v3: deploy-shadow deploy stage=" << m_stage_name
+                << "oper=" << plan.oper_name << "loc=[" << plan.placed.x << "," << plan.placed.y << "] rank="
+                << plan.rank << "kills=" << m_kills << ".";
         m_cost_wait_oper.clear();
         m_cost_wait_rank = -1;
         m_cost_wait_since = {};
@@ -788,6 +803,11 @@ bool asst::RoguelikeBattleTaskPlugin::do_once(const cv::Mat& image, const cv::Ma
         const auto& [placed_loc, direction] = *best_loc_opt;
 
         deploy_oper(best_oper.role, best_oper.name, placed_loc, direction);
+        // custom v3 (v46): deploy-shadow for the generic (non-plan) path too,
+        // so a seat filled outside the plan is still visible in audit.
+        LogInfo << __FUNCTION__ << "| Custom v3: deploy-shadow deploy stage=" << m_stage_name
+                << "oper=" << best_oper.name << "loc=[" << placed_loc.x << "," << placed_loc.y
+                << "] rank=generic kills=" << m_kills << ".";
         postproc_of_deployment_conditions(best_oper, placed_loc, direction);
 
         battle::OperNameTag oper_tag { best_oper.role, best_oper.name };
