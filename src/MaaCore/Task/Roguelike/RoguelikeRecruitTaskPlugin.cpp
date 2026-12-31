@@ -548,12 +548,34 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                         // to every owned elite 1 oper whose promote_priority
                         // marks it as core-grade (>= 600), so guidance
                         // vouchers build elite 2 count first.
-                        if (std::ranges::find(order, oper_info.name) != order.cend() ||
-                            recruit_info.recruit_priority >= 1'885 || recruit_info.promote_priority >= 600) {
+                        // custom v3 (v48, 2026-12-31): tiered guidance
+                        // promotion boost. Order-listed, recruit >= 1885,
+                        // or promote >= 800 keep +5000; other promote
+                        // 600-799 candidates get +1500, so a mid-band
+                        // promotion still beats a new mid recruit but
+                        // yields to a new elite-band elite 2 card
+                        // (~2900). Planner inclusion (promote >= 600)
+                        // is unchanged. Shadow line records the tier
+                        // for co-occurrence audit (judgment unchanged
+                        // beyond the tier itself).
+                        const bool in_order =
+                            std::ranges::find(order, oper_info.name) != order.cend();
+                        if (in_order || recruit_info.recruit_priority >= 1'885 ||
+                            recruit_info.promote_priority >= 800) {
                             priority += 5'000;
                             LogInfo << __FUNCTION__
-                                    << "| Custom v3: guidance promotion boost for ordered operator: "
-                                    << oper_info.name;
+                                    << "| Custom v3: guidance-boost tier=full name=" << oper_info.name
+                                    << " promote=" << recruit_info.promote_priority
+                                    << " recruit=" << recruit_info.recruit_priority
+                                    << " priority=" << priority;
+                        }
+                        else if (recruit_info.promote_priority >= 600) {
+                            priority += 1'500;
+                            LogInfo << __FUNCTION__
+                                    << "| Custom v3: guidance-boost tier=mid name=" << oper_info.name
+                                    << " promote=" << recruit_info.promote_priority
+                                    << " recruit=" << recruit_info.recruit_priority
+                                    << " priority=" << priority;
                         }
                     }
                 }
