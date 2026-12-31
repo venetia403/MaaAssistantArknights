@@ -183,30 +183,19 @@ asst::CopperTaskResult asst::RoguelikeCoppersTaskPlugin::handle_pickup_mode()
         return CopperTaskResult::FAILED;
     }
 
-    // custom v3 (v43, 2026-12-29, user decision, plan alpha): Li
-    // coppers are never kept, whatever their pickup priority. When a
-    // keep-target Heng/Hua copper (pickup_priority > 0) is among the
-    // candidates, choose the highest-priority one of those; otherwise
-    // fall back to the plain pickup-priority maximum (Li included).
-    // Type is judged by the normalised CN name prefix.
-    auto is_keep_target = [](const RoguelikeCopper& copper) {
-        return (copper.name.starts_with("衡-") || copper.name.starts_with("花-")) && copper.pickup_priority > 0;
-    };
-    const bool has_keep_target =
-        std::ranges::any_of(m_pending_copper, [&is_keep_target](const auto& entry) {
-            return is_keep_target(entry.first);
-        });
+    // custom v3 (v49, 2027-01-01, user decision, plan A): pickup
+    // follows the table order again (plain pickup-priority maximum,
+    // Li included), so a strong Li is no longer yielded to a weaker
+    // Heng/Hua. The exchange side still expels Li at the next
+    // exchange (li-out), so Li is held only short-term, never kept.
     auto max_pickup_it = m_pending_copper.end();
     for (auto it = m_pending_copper.begin(); it != m_pending_copper.end(); ++it) {
-        if (has_keep_target && !is_keep_target(it->first)) {
-            continue;
-        }
         if (max_pickup_it == m_pending_copper.end() ||
             it->first.pickup_priority > max_pickup_it->first.pickup_priority) {
             max_pickup_it = it;
         }
     }
-    const char* pickup_rule = has_keep_target ? "heng-hua-first" : "fallback-max";
+    const char* pickup_rule = "table-max";
 
     LogInfo << __FUNCTION__ << "| selecting copper: " << max_pickup_it->first.name
             << " with priority:" << max_pickup_it->first.pickup_priority;
