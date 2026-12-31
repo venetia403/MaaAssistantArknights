@@ -503,6 +503,14 @@ bool asst::RoguelikeBattleTaskPlugin::do_best_deploy()
         m_cost_wait_oper.clear();
         m_cost_wait_rank = -1;
         m_cost_wait_since = {};
+        // custom v3 (v47): the waiting oper deploying resolves its alt cap;
+        // an alternate deploying must not clear it (key differs).
+        if (m_cost_wait_alt_oper == plan.oper_name && m_cost_wait_alt_rank == plan.rank) {
+            m_cost_wait_alt_oper.clear();
+            m_cost_wait_alt_rank = -1;
+            m_cost_wait_alt_count = 0;
+            m_cost_wait_alt_suppressed_logged = false;
+        }
         m_selection_stall_cancels = 0;
         return true;
     };
@@ -563,16 +571,41 @@ bool asst::RoguelikeBattleTaskPlugin::do_best_deploy()
         if (now - m_cost_wait_since < std::chrono::seconds(4)) {
             return true;
         }
+        // custom v3: cost-wait alt cap (v47, 2026-12-31). One alternate
+        // deploy per waiting oper; a second alternate would spend cost
+        // again and delay the waiting oper further (v46youke10: the same
+        // waiting oper was skipped 4 times in one battle). After the cap,
+        // keep waiting and let cost accumulate. Suppression is logged once
+        // per waiting episode (shadow record, audit only).
+        const bool alt_capped = m_cost_wait_alt_oper == deploy_plan.oper_name &&
+                                m_cost_wait_alt_rank == deploy_plan.rank && m_cost_wait_alt_count >= 1;
         for (const auto& alt_plan : deploy_plan_list) {
             if (alt_plan.rank <= deploy_plan.rank || alt_plan.rank > deploy_plan.rank + skip_window ||
                 alt_plan.oper_name == deploy_plan.oper_name || !tile_free(alt_plan) ||
                 !oper_available(alt_plan)) {
                 continue;
             }
+            if (alt_capped) {
+                if (!m_cost_wait_alt_suppressed_logged) {
+                    m_cost_wait_alt_suppressed_logged = true;
+                    LogInfo << __FUNCTION__ << "| Custom v3: cost-wait alt suppressed in" << m_stage_name << ":"
+                            << deploy_plan.oper_name << "rank" << deploy_plan.rank << "already had"
+                            << m_cost_wait_alt_count << "alternate deploy(s); not deploying" << alt_plan.oper_name
+                            << "rank" << alt_plan.rank << ", saving cost. kills=" << m_kills << ".";
+                }
+                break;
+            }
             LogInfo << __FUNCTION__ << "| Custom v3: cost-wait skip in" << m_stage_name << ":"
                     << deploy_plan.oper_name << "rank" << deploy_plan.rank << "unaffordable for"
                     << std::chrono::duration_cast<std::chrono::seconds>(now - m_cost_wait_since).count()
                     << "s, deploying" << alt_plan.oper_name << "rank" << alt_plan.rank << "instead.";
+            if (m_cost_wait_alt_oper != deploy_plan.oper_name || m_cost_wait_alt_rank != deploy_plan.rank) {
+                m_cost_wait_alt_count = 0;
+            }
+            m_cost_wait_alt_oper = deploy_plan.oper_name;
+            m_cost_wait_alt_rank = deploy_plan.rank;
+            ++m_cost_wait_alt_count;
+            m_cost_wait_alt_suppressed_logged = false;
             return deploy_plan_oper(alt_plan);
         }
         // custom v3: selection-stall recovery (2026-12-26). No affordable
@@ -1092,6 +1125,10 @@ void asst::RoguelikeBattleTaskPlugin::clear()
     m_cost_wait_oper.clear();
     m_cost_wait_rank = -1;
     m_cost_wait_since = {};
+    m_cost_wait_alt_oper.clear();
+    m_cost_wait_alt_rank = -1;
+    m_cost_wait_alt_count = 0;
+    m_cost_wait_alt_suppressed_logged = false;
     m_homes_status.clear();
     m_blocking_for_home_index.clear();
     m_medic_for_home_index.clear();

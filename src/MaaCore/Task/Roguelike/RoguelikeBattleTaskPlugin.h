@@ -154,6 +154,15 @@ protected:
     std::string m_cost_wait_oper;
     int m_cost_wait_rank = -1;
     std::chrono::steady_clock::time_point m_cost_wait_since {};
+    // custom v3: cost-wait alt cap (v47, 2026-12-31). At most one alternate
+    // deploy per waiting oper (name + rank) until that oper itself deploys
+    // or the battle ends; further alternates would keep spending the cost
+    // the waiting oper is saving for. The suppression is logged once per
+    // waiting episode for audit.
+    std::string m_cost_wait_alt_oper;
+    int m_cost_wait_alt_rank = -1;
+    int m_cost_wait_alt_count = 0;
+    bool m_cost_wait_alt_suppressed_logged = false;
     // custom v3: selection-stall cancel escalation (2026-12-28). Count of
     // consecutive stall cancels without a successful deploy in between;
     // from the second cancel on, do_best_deploy also clicks the battlefield
