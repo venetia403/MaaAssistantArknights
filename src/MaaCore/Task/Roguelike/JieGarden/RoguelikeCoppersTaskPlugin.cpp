@@ -451,7 +451,18 @@ asst::CopperTaskResult asst::RoguelikeCoppersTaskPlugin::handle_exchange_mode()
     std::string exchange_rule;
     auto worst_it = m_copper_list.end();
     bool abandon = false;
-    if (is_keep_target(m_new_copper)) {
+    // custom v3 (v50, 2027-01-01, user decision, plan B): cap held Li
+    // at one. v49 showed a second Li entering (discarding a weaker
+    // disposable) and the older strong Li then surviving later li-out
+    // exchanges, because li-out expels the weakest Li first. A Li
+    // newcomer is abandoned while any Li is already held; a
+    // keep-target newcomer still expels the held Li as before.
+    if (is_li(m_new_copper) && worst_of(is_li) != m_copper_list.end()) {
+        exchange_rule = "li-cap";
+        abandon = true;
+        worst_it = worst_of(is_li);
+    }
+    else if (is_keep_target(m_new_copper)) {
         worst_it = worst_of(is_li);
         if (worst_it != m_copper_list.end()) {
             exchange_rule = "li-out";
