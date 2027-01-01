@@ -163,6 +163,10 @@ protected:
     int m_cost_wait_alt_rank = -1;
     int m_cost_wait_alt_count = 0;
     bool m_cost_wait_alt_suppressed_logged = false;
+    // custom v3: cost-wait alt delay (v51, 2027-01-01). For a waiting
+    // oper at rank <= 20 the alternate-deploy wait is extended from 4 s
+    // to 8 s; the extension firing is logged once per waiting episode.
+    bool m_cost_wait_extend_logged = false;
     // custom v3: selection-stall cancel escalation (2026-12-28). Count of
     // consecutive stall cancels without a successful deploy in between;
     // from the second cancel on, do_best_deploy also clicks the battlefield

@@ -503,6 +503,7 @@ bool asst::RoguelikeBattleTaskPlugin::do_best_deploy()
         m_cost_wait_oper.clear();
         m_cost_wait_rank = -1;
         m_cost_wait_since = {};
+        m_cost_wait_extend_logged = false;
         // custom v3 (v47): the waiting oper deploying resolves its alt cap;
         // an alternate deploying must not clear it (key differs).
         if (m_cost_wait_alt_oper == plan.oper_name && m_cost_wait_alt_rank == plan.rank) {
@@ -566,9 +567,37 @@ bool asst::RoguelikeBattleTaskPlugin::do_best_deploy()
             m_cost_wait_oper = deploy_plan.oper_name;
             m_cost_wait_rank = deploy_plan.rank;
             m_cost_wait_since = now;
+            m_cost_wait_extend_logged = false;
             return true;
         }
-        if (now - m_cost_wait_since < std::chrono::seconds(4)) {
+        // custom v3: cost-wait alt delay (v51, 2027-01-01, plan A). The
+        // first alternate used to deploy unconditionally after 4 s, even
+        // while a core-grade oper (rank <= 20) was waiting, spending the
+        // cost it was saving for. Suppressed alternates in v47-v50 were
+        // usually followed by the waiting oper deploying within seconds,
+        // suggesting many 4 s alternates were only a few seconds early.
+        // Extend the alternate wait to 8 s for rank <= 20; other ranks
+        // keep 4 s. The alt cap and skip window are unchanged. Firing
+        // (an alternate candidate existed at 4 s but the extension held)
+        // is logged once per waiting episode for audit.
+        const auto alt_delay = deploy_plan.rank <= 20 ? std::chrono::seconds(8) : std::chrono::seconds(4);
+        if (now - m_cost_wait_since < alt_delay) {
+            if (deploy_plan.rank <= 20 && !m_cost_wait_extend_logged &&
+                now - m_cost_wait_since >= std::chrono::seconds(4)) {
+                for (const auto& alt_plan : deploy_plan_list) {
+                    if (alt_plan.rank <= deploy_plan.rank || alt_plan.rank > deploy_plan.rank + skip_window ||
+                        alt_plan.oper_name == deploy_plan.oper_name || !tile_free(alt_plan) ||
+                        !oper_available(alt_plan)) {
+                        continue;
+                    }
+                    m_cost_wait_extend_logged = true;
+                    LogInfo << __FUNCTION__ << "| Custom v3: cost-wait alt extended in" << m_stage_name << ":"
+                            << deploy_plan.oper_name << "rank" << deploy_plan.rank
+                            << "waiting, holding alternate" << alt_plan.oper_name << "rank" << alt_plan.rank
+                            << "until 8s. kills=" << m_kills << ".";
+                    break;
+                }
+            }
             return true;
         }
         // custom v3: cost-wait alt cap (v47, 2026-12-31). One alternate
