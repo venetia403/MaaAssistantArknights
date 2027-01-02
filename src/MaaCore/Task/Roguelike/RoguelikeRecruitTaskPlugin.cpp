@@ -297,12 +297,16 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                         << recruit_hope->first << " < 12.";
             }
             else if (probe_core_grade_candidate()) {
-                // custom v3 (v40): at most one hope-rich firing per run
-                if (m_hope_rich_fired_count >= 1) {
+                // custom v3 (v40, cap raised to two in v52): at most
+                // two hope-rich firings per run. The v40 cap of one was
+                // set when core-grade meant promote >= 600 (84 opers);
+                // since v44 it is the recruit >= 1885 band (13 opers),
+                // so the cap itself is now the bottleneck.
+                if (m_hope_rich_fired_count >= 2) {
                     LogInfo << __FUNCTION__
                             << "| Custom v3: hope-rich exception not fired: hope=" << recruit_hope->first
                             << " >= 12 with a core-grade candidate, but hope-rich cap reached (fired_count="
-                            << m_hope_rich_fired_count << "/1 this run); reserve as before.";
+                            << m_hope_rich_fired_count << "/2 this run); reserve as before.";
                 }
                 else {
                     hope_rich = true;
@@ -321,7 +325,7 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
             ++m_hope_rich_fired_count;
             LogInfo << __FUNCTION__ << "| Custom v3: hope-rich exception fired: hope=" << recruit_hope->first
                     << " >= 12 with a core-grade candidate; recruit immediately instead of reserving."
-                    << " fired_count=" << m_hope_rich_fired_count << "/1 this run.";
+                    << " fired_count=" << m_hope_rich_fired_count << "/2 this run.";
         }
         else if (mode == RoguelikeMode::Exp && probe_low_cost_candidate()) {
             // custom v3 (2026-12-23, user policy change): low-cost

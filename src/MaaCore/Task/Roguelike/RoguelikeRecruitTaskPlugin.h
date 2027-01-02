@@ -113,12 +113,13 @@ private:
     // instead of reserving the voucher; the candidate filter below
     // suppresses every non-core-grade candidate on that screen.
     bool m_hope_rich_exception = false;
-    // custom v3 (v40, 2026-12-28, user decision): the hope-rich
-    // exception may fire at most once per run, so hope and reserve
-    // vouchers stay available for E2 promotion instead of being spent
-    // on repeated new core-grade E1 recruits. The counter is consumed
-    // when the exception fires, even if that screen ends up reserving
-    // after all (no selectable candidate in the full scan).
+    // custom v3 (v40, 2026-12-28, user decision; cap raised to two
+    // in v52, 2027-01-02, user decision): the hope-rich exception may
+    // fire at most twice per run, so hope and reserve vouchers stay
+    // available for E2 promotion instead of being spent on repeated
+    // new core-grade E1 recruits. The counter is consumed when the
+    // exception fires, even if that screen ends up reserving after
+    // all (no selectable candidate in the full scan).
     int m_hope_rich_fired_count = 0;
     bool m_starts_complete = false; // 开局干员是否已经招募，阵容中必须有开局干员，没有前仅招募start干员或预备干员
     bool m_team_complete = false;   // 阵容是否完备，阵容完备前，仅招募key干员或预备干员
