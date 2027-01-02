@@ -562,10 +562,26 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                         // is unchanged. Shadow line records the tier
                         // for co-occurrence audit (judgment unchanged
                         // beyond the tier itself).
+                        // custom v3 (v53, 2027-01-02): the recruit >= 1885
+                        // band gets +7000 (tier=elite), ahead of every
+                        // other promotion candidate in the same profession,
+                        // including the core (5999). This is the screen
+                        // side of the planner elite-promotion tier in
+                        // select_voucher_by_order; the two are one priority
+                        // definition, so a same-profession elite-band
+                        // promotion is no longer stranded behind the core
+                        // (v52youke2). Core delay is a measured side effect.
                         const bool in_order =
                             std::ranges::find(order, oper_info.name) != order.cend();
-                        if (in_order || recruit_info.recruit_priority >= 1'885 ||
-                            recruit_info.promote_priority >= 800) {
+                        if (recruit_info.recruit_priority >= 1'885) {
+                            priority += 7'000;
+                            LogInfo << __FUNCTION__
+                                    << "| Custom v3: guidance-boost tier=elite name=" << oper_info.name
+                                    << " promote=" << recruit_info.promote_priority
+                                    << " recruit=" << recruit_info.recruit_priority
+                                    << " priority=" << priority;
+                        }
+                        else if (in_order || recruit_info.promote_priority >= 800) {
                             priority += 5'000;
                             LogInfo << __FUNCTION__
                                     << "| Custom v3: guidance-boost tier=full name=" << oper_info.name
@@ -1350,6 +1366,11 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
         int score;
         std::string name;
         battle::Role role;
+        // custom v3 (v53): recruit >= 1885 band membership and the
+        // within-band order (order-list rank first, then recruit
+        // priority descending for off-order members)
+        bool elite_band = false;
+        int elite_sort = 0;
     };
     std::vector<VoucherTarget> promotion_targets;
     std::vector<VoucherTarget> new_targets;
@@ -1371,7 +1392,8 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
         }
         if (const auto team_it = team_opers.find(oper_name); team_it != team_opers.cend()) {
             if (team_it->second.elite == 1) {
-                promotion_targets.push_back({ score, oper_name, role });
+                promotion_targets.push_back(
+                    { score, oper_name, role, recruit_priority >= 1'885, static_cast<int>(i) });
             }
         }
         else {
@@ -1400,7 +1422,12 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
         if (role == battle::Role::Unknown) {
             continue;
         }
-        promotion_targets.push_back({ target_score(role, 0, false, recruit_priority), oper_name, role });
+        promotion_targets.push_back(
+            { target_score(role, 0, false, recruit_priority),
+              oper_name,
+              role,
+              recruit_priority >= 1'885,
+              100 + (2'000 - recruit_priority) });
     }
     auto by_score = [](const VoucherTarget& lhs, const VoucherTarget& rhs) { return lhs.score < rhs.score; };
     std::ranges::sort(promotion_targets, by_score);
@@ -1455,6 +1482,37 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
         }
         return false;
     };
+    // custom v3 (v53, 2027-01-02): elite-band promotion tier. Owned
+    // elite 1 operators from the recruit >= 1885 band are promoted
+    // ahead of every other promotion regardless of profession class,
+    // including the core; within the band, order-list rank first, then
+    // recruit priority descending. Only a non-any card is spent here;
+    // an elite target no non-any card can serve still wins the any-role
+    // promotion tier below. The screen side is the +7000 tier=elite
+    // guidance boost; the two are one priority definition.
+    auto plan_elite_promotion = [&]() {
+        std::vector<VoucherTarget> elite_targets;
+        for (const auto& target : promotion_targets) {
+            if (target.elite_band) {
+                elite_targets.push_back(target);
+            }
+        }
+        std::ranges::sort(elite_targets, [](const VoucherTarget& lhs, const VoucherTarget& rhs) {
+            return lhs.elite_sort < rhs.elite_sort;
+        });
+        for (const auto& target : elite_targets) {
+            if (const VoucherCard* card = best_nonany_for(target.role); card != nullptr) {
+                planned = card;
+                planned_why = "use_nonany_for_elite_promotion";
+                planned_target = target.name;
+                LogInfo << __FUNCTION__
+                        << "| Custom v3: guidance-boost tier=elite planner target=\"" << target.name
+                        << "\" card=\"" << card->text << "\" elite_targets=" << elite_targets.size() << ".";
+                return true;
+            }
+        }
+        return false;
+    };
     // 0: temporary-promotion vouchers cost no hope, so they go first
     //    (6-star before 5-star, then position). User policy 2026-12-09.
     for (const auto& card : cards) {
@@ -1485,12 +1543,26 @@ bool asst::RoguelikeRecruitTaskPlugin::select_voucher_by_order()
     // non-priority spending still proceed, so guidance only ends when
     // nothing but held priority vouchers remain.
     const bool hold_priority_new = hope_enforce && hope_low;
-    if (planned == nullptr && !plan_from_targets(promotion_targets, true, "use_nonany_for_priority_promotion") &&
+    // custom v3 (v53): elite-band promotion (tier 0.5) precedes the
+    // profession-class promotion tiers; temporary-promotion cards
+    // above still go first because they cost no hope.
+    if (planned == nullptr && !plan_elite_promotion() &&
+        !plan_from_targets(promotion_targets, true, "use_nonany_for_priority_promotion") &&
         !plan_from_targets(promotion_targets, false, "use_nonany_for_promotion")) {
         if (!promotion_targets.empty()) {
             if (planned = best_any(); planned != nullptr) {
                 planned_why = "use_any_for_promotion";
+                // custom v3 (v53): an elite-band target that no non-any
+                // card could serve is the planned target of the any-role
+                // card, matching the screen-side tier=elite boost.
                 planned_target = promotion_targets.front().name;
+                int best_elite_sort = std::numeric_limits<int>::max();
+                for (const auto& target : promotion_targets) {
+                    if (target.elite_band && target.elite_sort < best_elite_sort) {
+                        best_elite_sort = target.elite_sort;
+                        planned_target = target.name;
+                    }
+                }
             }
         }
         if (planned == nullptr &&
