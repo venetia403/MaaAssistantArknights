@@ -308,6 +308,45 @@ bool asst::RoguelikeRecruitTaskPlugin::_run()
                             << " >= 12 with a core-grade candidate, but hope-rich cap reached (fired_count="
                             << m_hope_rich_fired_count << "/2 this run); reserve as before.";
                 }
+                else if (m_hope_rich_fired_count == 1) {
+                    // custom v3 (v54, 2027-01-02, user decision plan
+                    // a2'): the second hope-rich firing is suppressed
+                    // while an owned elite-band (recruit >= 1885)
+                    // operator is still stranded at elite 1, so the
+                    // voucher stays reserved for guidance conversion
+                    // instead of stacking a second stranded elite 1.
+                    // The first firing is unchanged. Whether the
+                    // reserved voucher actually converts is the main
+                    // metric; the sign of the trade is unproven.
+                    std::string elite_e1_left_names;
+                    int elite_e1_left = 0;
+                    for (const auto& [oper_name, oper_status] : m_config->status().opers) {
+                        if (oper_status.elite != 1) {
+                            continue;
+                        }
+                        if (RoguelikeRecruit.get_oper_info(theme, oper_name).recruit_priority < 1'885) {
+                            continue;
+                        }
+                        ++elite_e1_left;
+                        if (!elite_e1_left_names.empty()) {
+                            elite_e1_left_names += ",";
+                        }
+                        elite_e1_left_names += oper_name;
+                    }
+                    if (elite_e1_left >= 1) {
+                        LogInfo << __FUNCTION__
+                                << "| Custom v3: hope-rich suppressed reason=elite_e1_left hope="
+                                << recruit_hope->first << " fired_count=" << m_hope_rich_fired_count
+                                << "/2 elite_e1_left=" << elite_e1_left
+                                << " names=" << elite_e1_left_names << "; reserve as before.";
+                    }
+                    else {
+                        LogInfo << __FUNCTION__
+                                << "| Custom v3: hope-rich second firing allowed: elite_e1_left=0 hope="
+                                << recruit_hope->first << ".";
+                        hope_rich = true;
+                    }
+                }
                 else {
                     hope_rich = true;
                 }
